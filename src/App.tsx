@@ -1,11 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  ChevronDown,
-  ChevronRight,
   Code2,
   Columns2,
   Copy,
+  Database,
   Download,
   FolderOpen,
   HardDrive,
@@ -22,6 +21,7 @@ import {
   Rows2,
   Search,
   Settings,
+  StickyNote,
   Terminal,
   Trash2,
   X,
@@ -52,6 +52,13 @@ import type {
 import "./App.css";
 import { AboutModal } from "./components/AboutModal";
 import { WindowControls } from "./components/WindowControls";
+import { ConfirmDeleteModal } from "./components/ConfirmDeleteModal";
+import { NotesPanel, type Note } from "./components/NotesPanel";
+import { NoteWorkspace } from "./components/NoteWorkspace";
+import { SqlConnectionsPanel } from "./components/SqlConnectionsPanel";
+import { SqlConnectionModal } from "./components/SqlConnectionModal";
+import { useSqlStore } from "./store/useSqlStore";
+import type { SqlConnection } from "./types/sql";
 
 interface ModalState {
   mode: ConnectModalMode;
@@ -101,6 +108,8 @@ function canConnectDirectly(s: SavedSession): boolean {
 
 const SIDEBAR_TITLES: Record<SidebarTab, string> = {
   sessions: "Sessions",
+  sql: "SQL Connections",
+  notes: "Notes",
   sftp: "SFTP",
   snippets: "Snippets & Macros",
   local: "Local Files",
@@ -145,6 +154,7 @@ export default function App() {
   } = useWorkspaceStore();
 
   const { sessions, addSession, updateSession, removeSession } = useSessionStore();
+  const { connections: sqlConnections, addConnection, updateConnection } = useSqlStore();
   const isRecordingMacro = useSnippetStore((s) => s.isRecording);
   const settings = useSettingsStore((s) => s.settings);
 
@@ -156,13 +166,24 @@ export default function App() {
   const sidebarWidthRef = useRef(sidebarWidth);
   sidebarWidthRef.current = sidebarWidth;
 
-  const [workspacesExpanded, setWorkspacesExpanded] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [quickConnect, setQuickConnect] = useState("");
   const [modal, setModal] = useState<ModalState | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
   const [settingsSection, setSettingsSection] = useState<"general" | "backup">("general");
+  const [sqlModal, setSqlModal] = useState<SqlConnection | null | false>(false);
+  const [confirmDeleteSsh, setConfirmDeleteSsh] = useState<SavedSession | null>(null);
+  const [notes, setNotes] = useState<Note[]>(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem("vsxterm.notes.v1") || "[]");
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  const [noteTabs, setNoteTabs] = useState<string[]>([]);
+  const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
 
   const openSettings = (section: "general" | "backup" = "general") => {
     setSettingsSection(section);
@@ -314,6 +335,120 @@ export default function App() {
       mode: "new-tab",
       initial: { term: settings.defaultTerm, ...initial },
       initialSaved: null,
+    });
+  };
+
+  const openSqlConnectionModal = (initial?: SqlConnection | null) =>
+    setSqlModal(initial ?? null);
+
+  const saveSqlConnection = (
+    connection: Omit<SqlConnection, "id"> & { id?: string; password?: string },
+    savePassword: boolean
+  ) => {
+    const { password: _password, ...stored } = connection;
+    const existing = sqlConnections.some((item) => item.id === connection.id);
+    if (existing) {
+      updateConnection(connection.id!, {
+        ...stored,
+        passwordSaved: savePassword,
+      });
+    } else {
+      addConnection({ ...stored, passwordSaved: savePassword });
+    }
+    setSqlModal(false);
+  };
+
+  const persistNotes = (next: Note[]) => {
+    setNotes(next);
+    try {
+      localStorage.setItem("vsxterm.notes.v1", JSON.stringify(next));
+    } catch {
+      // Ignore storage quota or privacy-mode errors.
+    }
+  };
+
+  const openNote = (note: Note) => {
+    setNoteTabs((current) =>
+      current.includes(note.id) ? current : [...current, note.id]
+    );
+    setActiveNoteId(note.id);
+  };
+
+  const updateNote = (noteId: string, patch: Partial<Pick<Note, "title" | "content">>) => {
+    persistNotes(
+      notes.map((note) =>
+        note.id === noteId
+          ? { ...note, ...patch, updatedAt: Date.now() }
+          : note
+      )
+    );
+  };
+
+  const closeNoteTab = (noteId: string) => {
+    setNoteTabs((current) => {
+      const next = current.filter((id) => id !== noteId);
+      if (activeNoteId === noteId) {
+        setActiveNoteId(next[next.length - 1] ?? null);
+      }
+      return next;
+    });
+  };
+
+  const duplicateSqlConnection = (connection: SqlConnection) => {
+    const existingNames = sqlConnections.map((item) => item.name);
+    let copyNumber = 1;
+    let name = `${connection.name} Copy`;
+    while (existingNames.includes(name)) {
+      copyNumber++;
+      name = `${connection.name} Copy ${copyNumber}`;
+    }
+
+    const duplicate = addConnection({
+      ...connection,
+      id: undefined,
+      name,
+      passwordSaved: connection.passwordSaved,
+    });
+
+    if (connection.passwordSaved) {
+      invoke<string | null>("secret_load", {
+        sessionId: `sql:${connection.id}`,
+        kind: "password",
+      })
+        .then((password) => {
+          if (password) {
+            return invoke("secret_set", {
+              sessionId: `sql:${duplicate.id}`,
+              kind: "password",
+              value: password,
+            });
+          }
+        })
+        .catch(() => {});
+    }
+  };
+
+  const connectSqlConnection = async (connection: SqlConnection, enteredPassword?: string) => {
+    let password = enteredPassword;
+    if (connection.passwordSaved) {
+      password =
+        await invoke<string | null>("secret_load", {
+          sessionId: `sql:${connection.id}`,
+          kind: "password",
+        }).catch(() => null) ?? undefined;
+    }
+    useWorkspaceStore.getState().openTab({
+      kind: "sql",
+      savedSessionId: `sql:${connection.id}`,
+      authType: "password",
+      name: connection.name,
+      host: connection.hostname ?? "",
+      port: connection.port ?? 0,
+      username: connection.username,
+      password,
+      databaseType: connection.databaseType,
+      jdbcUrl: connection.jdbcUrl,
+      databaseName: connection.databaseName,
     });
   };
 
@@ -605,7 +740,8 @@ export default function App() {
     title: string;
     icon: React.ComponentType<{ className?: string }>;
   }[] = [
-      { id: "sessions", title: "Sessions & Workspaces", icon: LayoutGrid },
+      { id: "sessions", title: "SSH Sessions", icon: LayoutGrid },
+      { id: "sql", title: "SQL Connections", icon: Database },
       { id: "sftp", title: "SFTP Browser", icon: FolderOpen },
       { id: "snippets", title: "Snippets & Macros", icon: Code2 },
       {
@@ -615,6 +751,7 @@ export default function App() {
           : "Local Files (This PC)",
         icon: HardDrive,
       },
+      { id: "notes", title: "Notes", icon: StickyNote },
     ];
 
   return (
@@ -803,32 +940,6 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Collapsible Workspaces Bar */}
-                  <button
-                    type="button"
-                    onClick={() => setWorkspacesExpanded((v) => !v)}
-                    className="mb-2.5 flex items-center justify-between rounded border border-neutral-800 bg-neutral-900 px-2 py-1.5 text-[11px] font-medium text-neutral-300 hover:border-neutral-700"
-                  >
-                    <span className="flex items-center gap-1.5">
-                      {workspacesExpanded ? (
-                        <ChevronDown className="h-3.5 w-3.5 text-neutral-500" />
-                      ) : (
-                        <ChevronRight className="h-3.5 w-3.5 text-neutral-500" />
-                      )}
-                      <span className="text-[10px] tracking-wide text-neutral-400 uppercase">
-                        Workspaces
-                      </span>
-                    </span>
-                    <span className="rounded-full bg-neutral-800 px-1.5 py-0.5 text-[10px] text-neutral-400">
-                      0
-                    </span>
-                  </button>
-                  {workspacesExpanded && (
-                    <p className="mb-2.5 px-2 text-[11px] text-neutral-500">
-                      Saved multi-pane layouts can plug in next.
-                    </p>
-                  )}
-
                   {/* Search Input */}
                   <div className="relative mb-2.5">
                     <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-neutral-500" />
@@ -932,7 +1043,7 @@ export default function App() {
                             title="Delete saved session"
                             onClick={(e) => {
                               e.stopPropagation();
-                              removeSession(s.id);
+                              setConfirmDeleteSsh(s);
                             }}
                             className="rounded p-1 text-neutral-500 hover:bg-rose-600/20 hover:text-rose-400"
                           >
@@ -949,6 +1060,33 @@ export default function App() {
                     )}
                   </div>
                 </div>
+              )}
+
+              {sidebarTab === "sql" && (
+                <SqlConnectionsPanel
+                  onAdd={() => openSqlConnectionModal(null)}
+                  onEdit={(connection) => openSqlConnectionModal(connection)}
+                  onConnect={(connection) => void connectSqlConnection(connection)}
+                  onDuplicate={duplicateSqlConnection}
+                />
+              )}
+
+              {sidebarTab === "notes" && (
+                <NotesPanel
+                  onOpenNote={openNote}
+                  onCreateNote={(note) => {
+                    persistNotes([note, ...notes]);
+                    openNote(note);
+                  }}
+                  onDeleteNote={(note) => {
+                    persistNotes(notes.filter((item) => item.id !== note.id));
+                    closeNoteTab(note.id);
+                  }}
+                  onDuplicateNote={(note) => {
+                    persistNotes([note, ...notes]);
+                    openNote(note);
+                  }}
+                />
               )}
 
               {sidebarTab === "sftp" && (
@@ -1010,13 +1148,43 @@ export default function App() {
                 </button>
               )}
 
+              {noteTabs.map((noteId) => {
+                const note = notes.find((item) => item.id === noteId);
+                if (!note) return null;
+                const isActive = activeNoteId === noteId;
+                return (
+                  <div
+                    key={`note-${noteId}`}
+                    onClick={() => setActiveNoteId(noteId)}
+                    className={`app-tab group flex h-full max-w-[230px] shrink-0 cursor-pointer items-center gap-2 border-r border-neutral-800 px-3 text-xs ${isActive ? "active bg-neutral-950 text-white" : "text-neutral-400 hover:bg-neutral-800/60 hover:text-neutral-200"}`}
+                  >
+                    <StickyNote className="h-3 w-3 shrink-0 text-amber-400/80" />
+                    <span className="truncate">{note.title || "Untitled"}</span>
+                    <button
+                      type="button"
+                      title="Close Note"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        closeNoteTab(noteId);
+                      }}
+                      className="ml-auto rounded p-0.5 text-neutral-500 hover:bg-neutral-700 hover:text-white"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                );
+              })}
+
               {tabs.map((tab, idx) => {
                 const isActive = tab.id === activeTabId;
                 const paneCount = collectLeaves(tab.root).length;
                 return (
                   <div
                     key={tab.id}
-                    onClick={() => setActiveTab(tab.id)}
+                    onClick={() => {
+                      setActiveNoteId(null);
+                      setActiveTab(tab.id);
+                    }}
                     className={`app-tab group flex h-full max-w-[230px] shrink-0 cursor-pointer items-center gap-2 border-r border-neutral-800 px-3 text-xs transition-colors ${isActive
                       ? "active bg-neutral-950 text-white"
                       : "text-neutral-400 hover:bg-neutral-800/60 hover:text-neutral-200"
@@ -1109,7 +1277,17 @@ export default function App() {
 
           {/* Main Split-Pane Terminal Canvas */}
           <main className="app-workspace-area relative min-h-0 flex-1 overflow-hidden">
-            {tabs.length === 0 ? (
+            {activeNoteId ? (
+              (() => {
+                const activeNote = notes.find((note) => note.id === activeNoteId);
+                return activeNote ? (
+                  <NoteWorkspace
+                    note={activeNote}
+                    onUpdate={(patch) => updateNote(activeNote.id, patch)}
+                  />
+                ) : null;
+              })()
+            ) : tabs.length === 0 ? (
               <div className="flex h-full flex-col items-center justify-center gap-3 px-4 text-center">
                 <Terminal className="h-8 w-8 text-sky-500/80" />
                 <div>
@@ -1193,6 +1371,30 @@ export default function App() {
           onSavedSecretChanged={handleSavedSecretChanged}
           onClose={() => setModal(null)}
           onSubmit={handleModalSubmit}
+        />
+      )}
+
+      {sqlModal !== false && (
+        <SqlConnectionModal
+          initial={sqlModal}
+          onClose={() => setSqlModal(false)}
+          onSave={saveSqlConnection}
+          onConnect={(connection, password) => {
+            setSqlModal(false);
+            void connectSqlConnection(connection, password);
+          }}
+        />
+      )}
+
+      {confirmDeleteSsh && (
+        <ConfirmDeleteModal
+          title="Delete SSH session"
+          description={`Delete "${confirmDeleteSsh.name}"? This will also remove its saved password and passphrase.`}
+          onCancel={() => setConfirmDeleteSsh(null)}
+          onConfirm={() => {
+            removeSession(confirmDeleteSsh.id);
+            setConfirmDeleteSsh(null);
+          }}
         />
       )}
 

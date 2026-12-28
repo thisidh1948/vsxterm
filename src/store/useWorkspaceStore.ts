@@ -78,7 +78,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         if (!tab) return;
         const leaf = collectLeaves(tab.root).find((l) => l.paneId === paneId);
         if (leaf) {
-            invoke("ssh_disconnect", { sessionId: leaf.sessionId }).catch(() => { });
+            invoke(
+                leaf.config.kind === "sql" ? "sql_disconnect" : "ssh_disconnect",
+                { sessionId: leaf.sessionId }
+            ).catch(() => { });
         }
         const nextRoot = closePane(tab.root, paneId);
         if (!nextRoot) {
@@ -128,7 +131,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         const tab = get().tabs.find((t) => t.id === tabId);
         if (tab) {
             for (const leaf of collectLeaves(tab.root)) {
-                invoke("ssh_disconnect", { sessionId: leaf.sessionId }).catch(() => { });
+                invoke(
+                    leaf.config.kind === "sql" ? "sql_disconnect" : "ssh_disconnect",
+                    { sessionId: leaf.sessionId }
+                ).catch(() => { });
             }
         }
         set((s) => {

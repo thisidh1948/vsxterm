@@ -50,6 +50,11 @@ pub fn secret_has(session_id: String, kind: String) -> Result<bool, String> {
 }
 
 #[tauri::command]
+pub fn secret_load(session_id: String, kind: String) -> Result<Option<String>, String> {
+    load_secret(&session_id, &kind)
+}
+
+#[tauri::command]
 pub fn secret_delete(session_id: String, kind: String) -> Result<(), String> {
     remove_secret(&session_id, &kind)
 }

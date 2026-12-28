@@ -11,6 +11,7 @@ import type { TerminalSettings } from "../types/settings";
 import { computeLayout } from "../utils/layoutTree";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
 import { TerminalPane } from "./TerminalPane";
+import { SqlPane } from "./SqlPane";
 
 interface Props {
   tab: WorkspaceTab;
@@ -167,25 +168,33 @@ export function SplitWorkspace({
             )}
 
             <div className="min-h-0 flex-1 select-text">
-              <TerminalPane
-                sessionId={leaf.sessionId}
-                config={leaf.config}
-                theme={theme}
-                fontSize={terminalSettings?.fontSize ?? fontSize}
-                fontFamily={terminalSettings?.fontFamily}
-                lineHeight={terminalSettings?.lineHeight}
-                cursorStyle={terminalSettings?.cursorStyle}
-                cursorBlink={terminalSettings?.cursorBlink}
-                scrollback={terminalSettings?.scrollback}
-                syntaxHighlight={terminalSettings?.syntaxHighlight}
-                isActive={isTabActive && isActive && !isHiddenByZoom}
-                onStatusChange={(s) =>
-                  setStatuses((prev) =>
-                    prev[leaf.paneId] === s ? prev : { ...prev, [leaf.paneId]: s }
-                  )
-                }
-                onSendInput={tab.broadcastEnabled ? sendBroadcastInput : undefined}
-              />
+              {leaf.config.kind === "sql" ? (
+                <SqlPane
+                  sessionId={leaf.sessionId}
+                  config={leaf.config}
+                  isActive={isTabActive && isActive && !isHiddenByZoom}
+                />
+              ) : (
+                <TerminalPane
+                  sessionId={leaf.sessionId}
+                  config={leaf.config}
+                  theme={theme}
+                  fontSize={terminalSettings?.fontSize ?? fontSize}
+                  fontFamily={terminalSettings?.fontFamily}
+                  lineHeight={terminalSettings?.lineHeight}
+                  cursorStyle={terminalSettings?.cursorStyle}
+                  cursorBlink={terminalSettings?.cursorBlink}
+                  scrollback={terminalSettings?.scrollback}
+                  syntaxHighlight={terminalSettings?.syntaxHighlight}
+                  isActive={isTabActive && isActive && !isHiddenByZoom}
+                  onStatusChange={(s) =>
+                    setStatuses((prev) =>
+                      prev[leaf.paneId] === s ? prev : { ...prev, [leaf.paneId]: s }
+                    )
+                  }
+                  onSendInput={tab.broadcastEnabled ? sendBroadcastInput : undefined}
+                />
+              )}
             </div>
           </div>
         );

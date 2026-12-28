@@ -1,10 +1,11 @@
 export type SplitDirection = "row" | "column";
 export type ConnectionStatus = "connecting" | "connected" | "error";
 export type AuthType = "password" | "key";
-export type SidebarTab = "sessions" | "sftp" | "snippets" | "local";
+export type SidebarTab = "sessions" | "sql" | "notes" | "sftp" | "snippets" | "local";
 export type ActivityView = "workspaces" | "terminals" | "settings";
 
 export interface SessionConnectConfig {
+  kind?: "ssh" | "sql";
   savedSessionId?: string;
   authType: AuthType;
   name?: string;
@@ -15,6 +16,9 @@ export interface SessionConnectConfig {
   keyPath?: string;
   keyPassphrase?: string;
   term?: string;
+  databaseType?: "oracle" | "postgresql" | "mysql" | "mongodb";
+  jdbcUrl?: string;
+  databaseName?: string;
 }
 
 export interface SavedSession {

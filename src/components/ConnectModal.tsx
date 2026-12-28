@@ -91,6 +91,31 @@ export function ConnectModal({
         return () => window.removeEventListener("keydown", onKey);
     }, [onClose]);
 
+    useEffect(() => {
+        const sessionId = savedMeta?.id;
+        if (!sessionId) return;
+        let cancelled = false;
+
+        const loadSavedSecrets = async () => {
+            try {
+                const [savedPassword, savedPassphrase] = await Promise.all([
+                    invoke<string | null>("secret_load", { sessionId, kind: "password" }),
+                    invoke<string | null>("secret_load", { sessionId, kind: "passphrase" }),
+                ]);
+                if (cancelled) return;
+                if (savedPassword) setPassword(savedPassword);
+                if (savedPassphrase) setKeyPassphrase(savedPassphrase);
+            } catch (err) {
+                setError(String(err));
+            }
+        };
+
+        void loadSavedSecrets();
+        return () => {
+            cancelled = true;
+        };
+    }, [savedMeta?.id]);
+
     const isFormOnly = mode === "save-only" || mode === "edit-saved";
     const isSplit = mode === "split-row" || mode === "split-column";
     const hasStoredPassword = Boolean(savedMeta?.hasSavedPassword);
@@ -110,6 +135,18 @@ export function ConnectModal({
         setSaveSession(true);
         setSaveSecret(false);
         setError(null);
+        void (async () => {
+            try {
+                const [savedPassword, savedPassphrase] = await Promise.all([
+                    invoke<string | null>("secret_load", { sessionId: s.id, kind: "password" }),
+                    invoke<string | null>("secret_load", { sessionId: s.id, kind: "passphrase" }),
+                ]);
+                if (savedPassword) setPassword(savedPassword);
+                if (savedPassphrase) setKeyPassphrase(savedPassphrase);
+            } catch (err) {
+                setError(String(err));
+            }
+        })();
     };
 
     const handleBrowseKey = async () => {
@@ -133,6 +170,8 @@ export function ConnectModal({
         if (!savedMeta) return;
         try {
             await invoke("secret_delete", { sessionId: savedMeta.id, kind });
+            if (kind === "password") setPassword("");
+            if (kind === "passphrase") setKeyPassphrase("");
             onSavedSecretChanged(savedMeta.id, kind, false);
             setSavedMeta((prev) =>
                 prev

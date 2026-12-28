@@ -6,6 +6,7 @@ mod local_fs;
 mod secrets;
 mod sftp;
 mod ssh;
+mod sql;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -20,6 +21,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(ssh::SessionMap::default())
+        .manage(sql::SqlSessionMap::default())
         .manage(host_keys::PendingHostKeys::default())
         .setup(|app| {
             for window in app.webview_windows().values() {
@@ -35,7 +37,12 @@ pub fn run() {
             host_keys::ssh_respond_host_key,
             secrets::secret_set,
             secrets::secret_has,
+            secrets::secret_load,
             secrets::secret_delete,
+            sql::sql_connect,
+            sql::sql_query,
+            sql::sql_disconnect,
+            sql::sql_cancel,
             sftp::sftp_canonicalize,
             sftp::sftp_list_dir,
             sftp::sftp_upload,
