@@ -14,7 +14,7 @@ function loadInitial(): SqlConnection[] {
     return [];
   }
 }
-
+  
 function persist(items: SqlConnection[]) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(items));

@@ -466,6 +466,71 @@ export function TerminalPane({
       useTerminalCwdStore.getState().setCwd(sessionId, cwd, source);
     });
 
+    const writeStartupData = async (data: string) => {
+      if (!data) return;
+      await invoke("ssh_write", {
+        sessionId,
+        data: Array.from(enc.encode(data)),
+      }).catch((err) => {
+        term.writeln(`\r\n\x1b[31mStartup command failed: ${String(err)}\x1b[0m`);
+      });
+    };
+
+    const runStartupAction = (action: SessionConnectConfig["startupAction"]) => {
+      if (!action || action.type === "none") return;
+
+      if (action.type === "snippet") {
+        const snippet = useSnippetStore.getState().snippets.find(
+          (item) => item.id === action.snippetId
+        );
+        if (!snippet) {
+          term.writeln(`\r\n\x1b[33mStartup snippet no longer exists.\x1b[0m`);
+          return;
+        }
+        window.setTimeout(() => {
+          if (cancelled) return;
+          let command = snippet.command;
+          if (snippet.hasParams) {
+            const values = snippet.paramHistory?.[0] ?? [];
+            snippet.params.forEach((param, index) => {
+              command = command.split(`\${${param}}`).join(values[index] ?? "");
+            });
+          }
+          void writeStartupData(command + (snippet.appendEnter ? "\r" : ""));
+        }, 250);
+        return;
+      }
+
+      if (action.type === "custom") {
+        window.setTimeout(() => {
+          if (cancelled) return;
+          const normalizedCommand = action.command.replace(/\r?\n/g, "\r");
+          void writeStartupData(
+            normalizedCommand + (action.appendEnter ? "\r" : "")
+          );
+        }, 250);
+        return;
+      }
+
+      const macro = useSnippetStore.getState().macros.find(
+        (item) => item.id === action.macroId
+      );
+      if (!macro) {
+        term.writeln(`\r\n\x1b[33mStartup macro no longer exists.\x1b[0m`);
+        return;
+      }
+      void (async () => {
+        await new Promise((resolve) => window.setTimeout(resolve, 250));
+        for (const step of macro.steps) {
+          if (cancelled) return;
+          await writeStartupData(step.data);
+          if (step.delayMs > 0) {
+            await new Promise((resolve) => window.setTimeout(resolve, step.delayMs));
+          }
+        }
+      })();
+    };
+
     function connect() {
       const cfg = configRef.current;
       statusRef.current?.("connecting");
@@ -510,6 +575,7 @@ export function TerminalPane({
             statusRef.current?.("connected");
             term.writeln(`\x1b[32m✓ Connected.\x1b[0m`);
             term.focus();
+            runStartupAction(cfg.startupAction);
           }
         })
         .catch((err) => {

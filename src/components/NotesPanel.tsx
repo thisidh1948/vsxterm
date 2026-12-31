@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Copy, Plus, Search, StickyNote, Trash2 } from "lucide-react";
 import { ConfirmDeleteModal } from "./ConfirmDeleteModal";
 import { CreateNoteModal } from "./CreateNoteModal";
+import { useSettingsStore } from "../store/useSettingsStore";
 
 interface Note {
   id: string;
@@ -33,6 +34,9 @@ interface NotesPanelProps {
 }
 
 export function NotesPanel({ onOpenNote, onCreateNote, onDeleteNote, onDuplicateNote }: NotesPanelProps = {}) {
+  const terminalFontSize = useSettingsStore((s) => s.settings.fontSize);
+  const terminalFontFamily = useSettingsStore((s) => s.settings.fontFamily);
+  const terminalLineHeight = useSettingsStore((s) => s.settings.lineHeight);
   const [notes, setNotes] = useState<Note[]>(loadNotes);
   const [activeId, setActiveId] = useState<string | null>(() => loadNotes()[0]?.id ?? null);
   const [search, setSearch] = useState("");
@@ -101,7 +105,14 @@ export function NotesPanel({ onOpenNote, onCreateNote, onDeleteNote, onDuplicate
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div
+      className="flex min-h-0 flex-1 flex-col"
+      style={{
+        fontSize: `${terminalFontSize}px`,
+        fontFamily: terminalFontFamily,
+        lineHeight: terminalLineHeight,
+      }}
+    >
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-neutral-800 px-2.5">
         <div className="relative min-w-0 flex-1">
           <Search className="pointer-events-none absolute top-1/2 left-2 h-3.5 w-3.5 -translate-y-1/2 text-neutral-500" />
@@ -109,7 +120,8 @@ export function NotesPanel({ onOpenNote, onCreateNote, onDeleteNote, onDuplicate
             value={search}
             onChange={(event) => setSearch(event.target.value)}
             placeholder="Search notes"
-            className="w-full rounded border border-neutral-800 bg-neutral-950 py-1.5 pr-2 pl-7 text-xs text-neutral-200 outline-none placeholder:text-neutral-500 focus:border-sky-500"
+            className="w-full rounded border border-neutral-800 bg-neutral-950 py-1.5 pr-2 pl-7 text-neutral-200 outline-none placeholder:text-neutral-500 focus:border-sky-500"
+            style={{ fontSize: `${terminalFontSize}px` }}
           />
         </div>
         <button
@@ -142,10 +154,12 @@ export function NotesPanel({ onOpenNote, onCreateNote, onDeleteNote, onDuplicate
               >
                 <StickyNote className="h-3.5 w-3.5 shrink-0 text-amber-400/80" />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-xs font-medium">{note.title || "Untitled"}</span>
-                  <span className="block truncate text-[10px] text-neutral-500">
-                    {note.content || "Empty note"}
-                  </span>
+                  <span className="block truncate font-medium">{note.title || "Untitled"}</span>
+                  {note.content.trim() && (
+                    <span className="block truncate text-neutral-500">
+                      {note.content}
+                    </span>
+                  )}
                 </span>
               </button>
               <button
@@ -167,7 +181,7 @@ export function NotesPanel({ onOpenNote, onCreateNote, onDeleteNote, onDuplicate
             </div>
           ))}
           {filteredNotes.length === 0 && (
-            <div className="px-2 py-8 text-center text-[11px] text-neutral-600">
+            <div className="px-2 py-8 text-center text-neutral-600">
               {notes.length === 0 ? "No notes" : "No matches"}
             </div>
           )}

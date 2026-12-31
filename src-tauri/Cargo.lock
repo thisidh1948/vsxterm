@@ -5929,6 +5929,7 @@ dependencies = [
  "gtk",
  "heck",
  "http",
+ "image",
  "jni 0.21.1",
  "libc",
  "log",
@@ -6796,7 +6797,7 @@ dependencies = [
 
 [[package]]
 name = "vsxterm"
-version = "1.0.0"
+version = "2.0.1"
 dependencies = [
  "chrono",
  "futures",

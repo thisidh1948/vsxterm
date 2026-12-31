@@ -26,8 +26,10 @@ interface ExportedSession {
 
 interface ExportedSnippet {
   name: string;
-  group?: string;
   command: string;
+  hasParams: boolean;
+  params: string[];
+  paramHistory: string[][];
   appendEnter: boolean;
 }
 
@@ -106,11 +108,27 @@ function parseSnippet(raw: unknown): ExportedSnippet | null {
   const name = rawName || command.trim().split(/\r?\n/)[0].slice(0, 32).trim();
   if (!name) return null;
 
-  const group =
-    typeof raw.group === "string" && raw.group.trim() ? raw.group.trim() : undefined;
+  const hasParams = typeof raw.hasParams === "boolean" ? raw.hasParams : false;
+  const params = Array.isArray(raw.params)
+    ? raw.params
+        .filter((value): value is string => typeof value === "string")
+        .map((value) => value.trim())
+        .filter((value, index, values) => value && values.indexOf(value) === index)
+    : [];
+  const paramHistory = Array.isArray(raw.paramHistory)
+    ? raw.paramHistory
+        .filter((entry): entry is unknown[] => Array.isArray(entry))
+        .map((entry) =>
+          entry
+            .filter((value): value is string => typeof value === "string")
+            .map((value) => value.trim())
+        )
+        .filter((entry) => entry.length > 0)
+        .slice(0, 20)
+    : [];
   const appendEnter = typeof raw.appendEnter === "boolean" ? raw.appendEnter : true;
 
-  return { name, group, command, appendEnter };
+  return { name, command, hasParams, params, paramHistory, appendEnter };
 }
 
 function parseMacro(raw: unknown): ExportedMacro | null {
@@ -175,8 +193,10 @@ export async function exportConfiguration(
   if (selection.snippets) {
     payload.snippets = snippets.map((s) => ({
       name: s.name,
-      ...(s.group ? { group: s.group } : {}),
       command: s.command,
+      hasParams: s.hasParams,
+      params: s.params,
+      paramHistory: s.paramHistory,
       appendEnter: s.appendEnter,
     }));
   }

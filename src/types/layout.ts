@@ -1,6 +1,11 @@
 export type SplitDirection = "row" | "column";
 export type ConnectionStatus = "connecting" | "connected" | "error";
 export type AuthType = "password" | "key";
+export type SshStartupAction =
+  | { type: "none" }
+  | { type: "snippet"; snippetId: string }
+  | { type: "macro"; macroId: string }
+  | { type: "custom"; command: string; appendEnter: boolean };
 export type SidebarTab = "sessions" | "sql" | "notes" | "sftp" | "snippets" | "local";
 export type ActivityView = "workspaces" | "terminals" | "settings";
 
@@ -19,6 +24,7 @@ export interface SessionConnectConfig {
   databaseType?: "oracle" | "postgresql" | "mysql" | "mongodb";
   jdbcUrl?: string;
   databaseName?: string;
+  startupAction?: SshStartupAction;
 }
 
 export interface SavedSession {
@@ -32,6 +38,7 @@ export interface SavedSession {
   hasSavedPassword?: boolean;
   hasSavedPassphrase?: boolean;
   term?: string;
+  startupAction?: SshStartupAction;
 }
 
 export interface PaneLeaf {

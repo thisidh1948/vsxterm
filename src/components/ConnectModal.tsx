@@ -17,6 +17,7 @@ import {
     X,
 } from "lucide-react";
 import type { AuthType, SavedSession, SessionConnectConfig } from "../types/layout";
+import { useSnippetStore } from "../store/useSnippetStore";
 
 export type ConnectModalMode =
     | "new-tab"
@@ -82,6 +83,22 @@ export function ConnectModal({
     );
     const [error, setError] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
+    const [activeConfigTab, setActiveConfigTab] = useState<"connection" | "startup">("connection");
+    const initialStartup = initial?.startupAction ?? initialSaved?.startupAction ?? { type: "none" as const };
+    const [startupType, setStartupType] = useState<"none" | "snippet" | "macro" | "custom">(initialStartup.type);
+    const [startupSnippetId, setStartupSnippetId] = useState(
+        initialStartup.type === "snippet" ? initialStartup.snippetId : ""
+    );
+    const [startupMacroId, setStartupMacroId] = useState(
+        initialStartup.type === "macro" ? initialStartup.macroId : ""
+    );
+    const [startupCustomCommand, setStartupCustomCommand] = useState(
+        initialStartup.type === "custom" ? initialStartup.command : ""
+    );
+    const [startupAppendEnter, setStartupAppendEnter] = useState(
+        initialStartup.type === "custom" ? initialStartup.appendEnter : true
+    );
+    const { snippets, macros } = useSnippetStore();
 
     useEffect(() => {
         const onKey = (ev: KeyboardEvent) => {
@@ -135,6 +152,12 @@ export function ConnectModal({
         setSaveSession(true);
         setSaveSecret(false);
         setError(null);
+        const startup = s.startupAction ?? { type: "none" as const };
+        setStartupType(startup.type);
+        setStartupSnippetId(startup.type === "snippet" ? startup.snippetId : "");
+        setStartupMacroId(startup.type === "macro" ? startup.macroId : "");
+        setStartupCustomCommand(startup.type === "custom" ? startup.command : "");
+        setStartupAppendEnter(startup.type === "custom" ? startup.appendEnter : true);
         void (async () => {
             try {
                 const [savedPassword, savedPassphrase] = await Promise.all([
@@ -204,6 +227,31 @@ export function ConnectModal({
             setError("Enter a password or switch to Private Key.");
             return;
         }
+        if (startupType === "snippet" && !startupSnippetId) {
+            setError("Select a snippet to run after connecting.");
+            return;
+        }
+        if (startupType === "macro" && !startupMacroId) {
+            setError("Select a macro to run after connecting.");
+            return;
+        }
+        if (startupType === "custom" && !startupCustomCommand.trim()) {
+            setError("Enter a custom command to run after connecting.");
+            return;
+        }
+
+        const startupAction =
+            startupType === "snippet"
+                ? { type: "snippet" as const, snippetId: startupSnippetId }
+                : startupType === "macro"
+                    ? { type: "macro" as const, macroId: startupMacroId }
+                    : startupType === "custom"
+                        ? {
+                            type: "custom" as const,
+                            command: startupCustomCommand,
+                            appendEnter: startupAppendEnter,
+                        }
+                        : { type: "none" as const };
 
         const secretValue = authType === "password" ? password : keyPassphrase;
         const shouldSaveSecret = saveSecret && Boolean(secretValue);
@@ -238,6 +286,7 @@ export function ConnectModal({
                         keyPassphrase:
                             authType === "key" && keyPassphrase ? keyPassphrase : undefined,
                         term: term.trim() || "xterm-256color",
+                        startupAction,
                     },
                     saveSession: isFormOnly || saveSession || shouldSaveSecret,
                     saveSecret: shouldSaveSecret,
@@ -341,6 +390,24 @@ export function ConnectModal({
                         </button>
                     </div>
 
+                    <div className="flex border-b border-neutral-800 px-4">
+                        <button
+                            type="button"
+                            onClick={() => setActiveConfigTab("connection")}
+                            className={`border-b-2 px-3 py-2 text-xs font-medium ${activeConfigTab === "connection" ? "border-sky-500 text-sky-300" : "border-transparent text-neutral-500 hover:text-neutral-300"}`}
+                        >
+                            Connection
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setActiveConfigTab("startup")}
+                            className={`border-b-2 px-3 py-2 text-xs font-medium ${activeConfigTab === "startup" ? "border-sky-500 text-sky-300" : "border-transparent text-neutral-500 hover:text-neutral-300"}`}
+                        >
+                            Run After Connect
+                        </button>
+                    </div>
+
+                    {activeConfigTab === "connection" ? (
                     <div className="grid grid-cols-2 gap-3 p-4 text-xs">
                         <label className="col-span-2 flex flex-col gap-1">
                             <span className="text-neutral-400">Session Label (optional)</span>
@@ -579,6 +646,93 @@ export function ConnectModal({
                             </div>
                         )}
                     </div>
+                    ) : (
+                    <div className="grid grid-cols-2 gap-3 p-4 text-xs">
+                        <div className="col-span-2 text-[11px] leading-relaxed text-neutral-500">
+                            Choose one action to run automatically after SSH authentication succeeds.
+                        </div>
+                        <label className="col-span-2 flex flex-col gap-1">
+                            <span className="text-neutral-400">Action</span>
+                            <select
+                                className="rounded border border-neutral-700 bg-neutral-950 px-2.5 py-1.5 text-neutral-100 outline-none focus:border-sky-500"
+                                value={startupType}
+                                onChange={(e) => {
+                                    setStartupType(e.target.value as "none" | "snippet" | "macro" | "custom");
+                                    setError(null);
+                                }}
+                            >
+                                <option value="none">None</option>
+                                <option value="snippet">Saved snippet</option>
+                                <option value="macro">Recorded macro</option>
+                                <option value="custom">Custom command</option>
+                            </select>
+                        </label>
+
+                        {startupType === "snippet" && (
+                            <label className="col-span-2 flex flex-col gap-1">
+                                <span className="text-neutral-400">Snippet</span>
+                                <select
+                                    className="rounded border border-neutral-700 bg-neutral-950 px-2.5 py-1.5 text-neutral-100 outline-none focus:border-sky-500"
+                                    value={startupSnippetId}
+                                    onChange={(e) => setStartupSnippetId(e.target.value)}
+                                >
+                                    <option value="">Select a snippet</option>
+                                    {snippets.map((snippet) => (
+                                        <option key={snippet.id} value={snippet.id}>{snippet.name}</option>
+                                    ))}
+                                </select>
+                                {snippets.length === 0 && <span className="text-neutral-600">No saved snippets. Create one in the Snippets panel.</span>}
+                            </label>
+                        )}
+
+                        {startupType === "macro" && (
+                            <label className="col-span-2 flex flex-col gap-1">
+                                <span className="text-neutral-400">Macro</span>
+                                <select
+                                    className="rounded border border-neutral-700 bg-neutral-950 px-2.5 py-1.5 text-neutral-100 outline-none focus:border-sky-500"
+                                    value={startupMacroId}
+                                    onChange={(e) => setStartupMacroId(e.target.value)}
+                                >
+                                    <option value="">Select a macro</option>
+                                    {macros.map((macro) => (
+                                        <option key={macro.id} value={macro.id}>{macro.name}</option>
+                                    ))}
+                                </select>
+                                {macros.length === 0 && <span className="text-neutral-600">No recorded macros. Record one in the Snippets panel.</span>}
+                            </label>
+                        )}
+
+                        {startupType === "custom" && (
+                            <>
+                                <label className="col-span-2 flex flex-col gap-1">
+                                    <span className="text-neutral-400">Command</span>
+                                    <textarea
+                                        rows={4}
+                                        className="rounded border border-neutral-700 bg-neutral-950 px-2.5 py-2 font-mono text-neutral-100 outline-none focus:border-sky-500"
+                                        placeholder={"cd /var/log\nsudo journalctl -f"}
+                                        value={startupCustomCommand}
+                                        onChange={(e) => setStartupCustomCommand(e.target.value)}
+                                    />
+                                </label>
+                                <label className="col-span-2 flex items-center gap-2 text-neutral-300">
+                                    <input
+                                        type="checkbox"
+                                        checked={startupAppendEnter}
+                                        onChange={(e) => setStartupAppendEnter(e.target.checked)}
+                                        className="h-3.5 w-3.5 accent-sky-500"
+                                    />
+                                    Append Enter after command
+                                </label>
+                            </>
+                        )}
+
+                        {error && (
+                            <div className="col-span-2 rounded border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-rose-300">
+                                {error}
+                            </div>
+                        )}
+                    </div>
+                    )}
 
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-neutral-800 bg-neutral-950 px-4 py-3 text-xs">
                         <div>

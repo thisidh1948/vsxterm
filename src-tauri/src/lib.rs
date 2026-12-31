@@ -10,7 +10,7 @@ mod sql;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(
             tauri_plugin_window_state::Builder::new()
                 .with_state_flags(StateFlags::all().difference(StateFlags::DECORATIONS))
@@ -24,9 +24,15 @@ pub fn run() {
         .manage(sql::SqlSessionMap::default())
         .manage(host_keys::PendingHostKeys::default())
         .setup(|app| {
+            if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png")) {
+                for window in app.webview_windows().values() {
+                    let _ = window.set_icon(icon.clone());
+                }
+            }
             for window in app.webview_windows().values() {
                 let _ = window.set_decorations(false);
             }
+            let _ = sftp::cleanup_sftp_temp_files(24 * 60 * 60);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -47,9 +53,13 @@ pub fn run() {
             sftp::sftp_list_dir,
             sftp::sftp_upload,
             sftp::sftp_download,
+            sftp::sftp_read_text_file,
+            sftp::sftp_write_text_file,
+            sftp::sftp_open_native,
             sftp::sftp_mkdir,
             sftp::sftp_rename,
             sftp::sftp_delete,
+            sftp::sftp_cleanup_temp_files,
             local_fs::local_list_drives,
             local_fs::local_resolve_dir,
             local_fs::local_list_dir,
@@ -60,6 +70,15 @@ pub fn run() {
             local_fs::local_write_text_file,
             local_fs::local_read_text_file
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|_, event| {
+            if matches!(
+                event,
+                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+            ) {
+                let _ = sftp::cleanup_sftp_temp_files(0);
+            }
+    });
 }

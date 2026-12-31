@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 
 export const APP_NAME = "VSXterm";
-export const APP_VERSION = "1.0.0 (beta)";
+export const APP_VERSION = "2.0.1";
 export const APP_DEVELOPER = "Velicheti Naga Siddardha";
 export const APP_EMAIL = "siddhu1948@gmail.com";
 

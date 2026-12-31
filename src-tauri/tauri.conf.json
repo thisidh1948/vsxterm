@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "vsxterm",
-  "version": "1.0.0",
+  "version": "2.0.1",
   "identifier": "com.vsxterm.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -22,7 +22,7 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self' ipc: http://ipc.localhost; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' asset: data: blob:; connect-src 'self' ipc: http://ipc.localhost ws://localhost:1420 http://localhost:1420; worker-src 'self' blob:; child-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'"
     }
   },
 "bundle": {
@@ -30,8 +30,8 @@
     "targets": ["nsis"],
     "publisher": "Velicheti Naga Siddardha",
     "copyright": "Copyright (c) 2026 Velicheti Naga Siddardha",
-    "shortDescription": "Lightweight SSH terminal, SFTP browser, and snippet workspace",
-    "longDescription": "VSXterm is a desktop SSH terminal built with Tauri, Rust, React, and xterm.js, featuring split panes, SFTP transfers, local file uploads, and command snippets.",
+    "shortDescription": "SSH, SQL, SFTP, snippets, and notes desktop workspace",
+    "longDescription": "VSXterm v2 is a desktop workspace for SSH terminals, SQL database connections, SFTP transfers, snippets, and notes.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

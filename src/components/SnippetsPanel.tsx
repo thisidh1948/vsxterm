@@ -4,6 +4,7 @@ import {
   Check,
   Clock,
   Code2,
+  History,
   Pencil,
   Play,
   Plus,
@@ -50,6 +51,8 @@ export function SnippetsPanel({ activeSessionId, allSessionIds }: Props) {
     addSnippet,
     updateSnippet,
     removeSnippet,
+    saveParamHistory,
+    removeParamHistory,
     startRecording,
     stopRecording,
     discardPendingMacro,
@@ -66,10 +69,17 @@ export function SnippetsPanel({ activeSessionId, allSessionIds }: Props) {
   // Snippet editor state
   const [editingSnippetId, setEditingSnippetId] = useState<string | "new" | null>(null);
   const [snipName, setSnipName] = useState("");
-  const [snipGroup, setSnipGroup] = useState("");
+  const [snipHasParams, setSnipHasParams] = useState(false);
+  const [snipParams, setSnipParams] = useState("");
   const [snipCommand, setSnipCommand] = useState("");
   const [snipEnter, setSnipEnter] = useState(true);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [paramDialog, setParamDialog] = useState<{
+    snippet: CommandSnippet;
+    broadcast: boolean;
+    values: string[];
+  } | null>(null);
+  const [paramHistorySelection, setParamHistorySelection] = useState("");
 
   // Macro state
   const [macroNameDraft, setMacroNameDraft] = useState("");
@@ -110,7 +120,7 @@ export function SnippetsPanel({ activeSessionId, allSessionIds }: Props) {
       (s) =>
         s.name.toLowerCase().includes(q) ||
         s.command.toLowerCase().includes(q) ||
-        (s.group?.toLowerCase().includes(q) ?? false)
+        s.params.some((param) => param.toLowerCase().includes(q))
     );
   }, [snippets, search]);
 
@@ -127,7 +137,8 @@ export function SnippetsPanel({ activeSessionId, allSessionIds }: Props) {
     setMode("snippets");
     setEditingSnippetId("new");
     setSnipName("");
-    setSnipGroup("");
+    setSnipHasParams(false);
+    setSnipParams("");
     setSnipCommand("");
     setSnipEnter(true);
     setConfirmDeleteId(null);
@@ -137,7 +148,8 @@ export function SnippetsPanel({ activeSessionId, allSessionIds }: Props) {
   const openEditSnippetForm = (s: CommandSnippet) => {
     setEditingSnippetId(s.id);
     setSnipName(s.name);
-    setSnipGroup(s.group ?? "");
+    setSnipHasParams(s.hasParams);
+    setSnipParams(s.params.join(", "));
     setSnipCommand(s.command);
     setSnipEnter(s.appendEnter);
     setConfirmDeleteId(null);
@@ -158,6 +170,14 @@ export function SnippetsPanel({ activeSessionId, allSessionIds }: Props) {
       setError("Enter a snippet name or command.");
       return;
     }
+    const params = snipParams
+      .split(",")
+      .map((param) => param.trim())
+      .filter((param, index, values) => param && values.indexOf(param) === index);
+    if (snipHasParams && params.length === 0) {
+      setError("Enter at least one parameter name.");
+      return;
+    }
 
     const excludeId =
       editingSnippetId === "new" ? undefined : (editingSnippetId ?? undefined);
@@ -170,15 +190,17 @@ export function SnippetsPanel({ activeSessionId, allSessionIds }: Props) {
       if (editingSnippetId === "new") {
         addSnippet({
           name: effectiveName,
-          group: snipGroup,
           command: snipCommand,
+          hasParams: snipHasParams,
+          params,
           appendEnter: snipEnter,
         });
       } else if (editingSnippetId) {
         updateSnippet(editingSnippetId, {
           name: effectiveName,
-          group: snipGroup,
           command: snipCommand,
+          hasParams: snipHasParams,
+          params,
           appendEnter: snipEnter,
         });
       }
@@ -189,16 +211,42 @@ export function SnippetsPanel({ activeSessionId, allSessionIds }: Props) {
     }
   };
 
-  const runSnippet = async (snippet: CommandSnippet, broadcast: boolean) => {
+  const runSnippet = async (
+    snippet: CommandSnippet,
+    broadcast: boolean,
+    providedValues?: string[]
+  ) => {
     const targets = broadcast
       ? allSessionIds
       : activeSessionId
         ? [activeSessionId]
         : [];
     if (targets.length === 0) return;
+
+    if (snippet.hasParams && providedValues === undefined) {
+      setParamHistorySelection("");
+      setParamDialog({
+        snippet,
+        broadcast,
+        values: snippet.params.map(
+          (_, index) => snippet.paramHistory?.[0]?.[index] ?? ""
+        ),
+      });
+      return;
+    }
+
+    const values = providedValues ?? [];
+    if (snippet.hasParams && values.length !== snippet.params.length) {
+      setError("Enter a value for every parameter.");
+      return;
+    }
     setError(null);
 
-    const normalized = snippet.command.replace(/\r?\n/g, "\r");
+    let normalized = snippet.command;
+    snippet.params.forEach((param, index) => {
+      normalized = normalized.split(`\${${param}}`).join(values[index] ?? "");
+    });
+    normalized = normalized.replace(/\r?\n/g, "\r");
     const payload = snippet.appendEnter ? `${normalized}\r` : normalized;
     const bytes = Array.from(enc.encode(payload));
 
@@ -206,6 +254,9 @@ export function SnippetsPanel({ activeSessionId, allSessionIds }: Props) {
       await Promise.all(
         targets.map((sid) => invoke("ssh_write", { sessionId: sid, data: bytes }))
       );
+      if (snippet.hasParams) {
+        saveParamHistory(snippet.id, values);
+      }
       setRanSnippetId(snippet.id);
       if (ranTimerRef.current !== null) {
         window.clearTimeout(ranTimerRef.current);
@@ -254,6 +305,134 @@ export function SnippetsPanel({ activeSessionId, allSessionIds }: Props) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col p-2 text-xs select-none">
+      {paramDialog && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setParamDialog(null);
+          }}
+        >
+          <div className="w-full max-w-sm rounded border border-neutral-700 bg-neutral-950 p-3 shadow-xl">
+            <div className="mb-3 flex items-center justify-between">
+              <div className="font-medium text-neutral-100">
+                Run {paramDialog.snippet.name}
+              </div>
+              <button
+                type="button"
+                title="Close"
+                onClick={() => setParamDialog(null)}
+                className="rounded p-0.5 text-neutral-400 hover:bg-neutral-800"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+
+            {paramDialog.snippet.paramHistory.length > 0 && (
+              <label className="mb-2 flex items-center gap-2 text-[11px] text-neutral-400">
+                <History className="h-3 w-3" />
+                History
+                <select
+                  className="min-w-0 flex-1 rounded border border-neutral-700 bg-neutral-900 px-2 py-1 text-neutral-200"
+                  value={paramHistorySelection}
+                  onChange={(e) => {
+                    setParamHistorySelection(e.target.value);
+                    const index = Number(e.target.value);
+                    if (!Number.isInteger(index)) return;
+                    const entry = paramDialog.snippet.paramHistory[index];
+                    if (entry) {
+                      setParamDialog({
+                        ...paramDialog,
+                        values: paramDialog.snippet.params.map(
+                          (_, paramIndex) => entry[paramIndex] ?? ""
+                        ),
+                      });
+                    }
+                  }}
+                >
+                  <option value="">Select saved values</option>
+                  {paramDialog.snippet.paramHistory.map((entry, index) => (
+                    <option key={index} value={index}>
+                      {entry.join(" | ")}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  title="Delete selected parameter history"
+                  aria-label="Delete selected parameter history"
+                  disabled={paramHistorySelection === ""}
+                  onClick={() => {
+                    const index = Number(paramHistorySelection);
+                    if (!Number.isInteger(index)) return;
+                    removeParamHistory(paramDialog.snippet.id, index);
+                    setParamDialog({
+                      ...paramDialog,
+                      snippet: {
+                        ...paramDialog.snippet,
+                        paramHistory: paramDialog.snippet.paramHistory.filter(
+                          (_, historyIndex) => historyIndex !== index
+                        ),
+                      },
+                    });
+                    setParamHistorySelection("");
+                  }}
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-neutral-500 hover:bg-rose-600/20 hover:text-rose-400 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </label>
+            )}
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const values = paramDialog.snippet.params.map(
+                  (_, index) => paramDialog.values[index]?.trim() ?? ""
+                );
+                if (values.some((value) => !value)) {
+                  setError("Enter a value for every parameter.");
+                  return;
+                }
+                setParamDialog(null);
+                void runSnippet(paramDialog.snippet, paramDialog.broadcast, values);
+              }}
+              className="flex flex-col gap-2"
+            >
+              {paramDialog.snippet.params.map((param, index) => (
+                <label key={param} className="flex flex-col gap-1 text-[11px] text-neutral-400">
+                  <span>{param}</span>
+                  <input
+                    autoFocus={index === 0}
+                    className="rounded border border-neutral-700 bg-neutral-900 px-2 py-1 text-neutral-100 outline-none focus:border-sky-500"
+                    value={paramDialog.values[index] ?? ""}
+                    onChange={(e) => {
+                      const values = [...paramDialog.values];
+                      values[index] = e.target.value;
+                      setParamDialog({ ...paramDialog, values });
+                    }}
+                  />
+                </label>
+              ))}
+              <div className="mt-1 flex justify-end gap-1">
+                <button
+                  type="button"
+                  onClick={() => setParamDialog(null)}
+                  className="rounded border border-neutral-700 px-2 py-1 text-[11px] text-neutral-300 hover:bg-neutral-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="flex items-center gap-1 rounded bg-sky-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-sky-500"
+                >
+                  <Play className="h-3 w-3 fill-current" />
+                  Run
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
       {/* Sub-mode switcher */}
       <div className="mb-2 grid shrink-0 grid-cols-2 rounded border border-neutral-800 bg-neutral-950 p-0.5">
         <button
@@ -361,9 +540,10 @@ export function SnippetsPanel({ activeSessionId, allSessionIds }: Props) {
               />
               <input
                 className="rounded border border-neutral-800 bg-neutral-900 px-2 py-1 text-[11px] text-neutral-100 outline-none focus:border-sky-500"
-                placeholder="Group (optional, e.g. Logs)"
-                value={snipGroup}
-                onChange={(e) => setSnipGroup(e.target.value)}
+                placeholder="Parameters (comma-separated, e.g. tests, fiber)"
+                value={snipParams}
+                onChange={(e) => setSnipParams(e.target.value)}
+                disabled={!snipHasParams}
               />
               <textarea
                 rows={3}
@@ -373,15 +553,26 @@ export function SnippetsPanel({ activeSessionId, allSessionIds }: Props) {
                 onChange={(e) => setSnipCommand(e.target.value)}
               />
               <div className="flex items-center justify-between pt-0.5">
-                <label className="flex items-center gap-1.5 text-[11px] text-neutral-400">
-                  <input
-                    type="checkbox"
-                    checked={snipEnter}
-                    onChange={(e) => setSnipEnter(e.target.checked)}
-                    className="h-3 w-3 accent-sky-500"
-                  />
-                  Send Enter
-                </label>
+                <div className="flex items-center gap-3">
+                  <label className="flex items-center gap-1.5 text-[11px] text-neutral-400">
+                    <input
+                      type="checkbox"
+                      checked={snipHasParams}
+                      onChange={(e) => setSnipHasParams(e.target.checked)}
+                      className="h-3 w-3 accent-sky-500"
+                    />
+                    Has Params
+                  </label>
+                  <label className="flex items-center gap-1.5 text-[11px] text-neutral-400">
+                    <input
+                      type="checkbox"
+                      checked={snipEnter}
+                      onChange={(e) => setSnipEnter(e.target.checked)}
+                      className="h-3 w-3 accent-sky-500"
+                    />
+                    Send Enter
+                  </label>
+                </div>
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
@@ -457,9 +648,9 @@ export function SnippetsPanel({ activeSessionId, allSessionIds }: Props) {
                         <Play className="h-2.5 w-2.5 fill-current" />
                       )}
                     </button>
-                    {s.group && (
+                    {s.hasParams && (
                       <span className="shrink-0 rounded bg-neutral-800 px-1 py-0.5 text-[9px] text-neutral-400">
-                        {s.group}
+                        {s.params.join(", ")}
                       </span>
                     )}
                   </div>
@@ -489,6 +680,27 @@ export function SnippetsPanel({ activeSessionId, allSessionIds }: Props) {
                     </div>
                   ) : (
                     <div className="flex shrink-0 items-center gap-0.5">
+                      {s.hasParams && (
+                        <button
+                          type="button"
+                          disabled={!hasActive}
+                          title="Parameter history"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setParamHistorySelection("");
+                            setParamDialog({
+                              snippet: s,
+                              broadcast: false,
+                              values: s.params.map(
+                                (_, index) => s.paramHistory?.[0]?.[index] ?? ""
+                              ),
+                            });
+                          }}
+                          className="inline-flex items-center justify-center rounded p-0.5 text-neutral-400 hover:bg-neutral-800 hover:text-sky-400 disabled:opacity-40"
+                        >
+                          <History className="h-3 w-3" />
+                        </button>
+                      )}
                       {isMultiPane && (
                         <button
                           type="button"

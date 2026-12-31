@@ -10,8 +10,10 @@ let lastKeystrokeAt: number | null = null;
 
 export interface SnippetInput {
   name: string;
-  group?: string;
   command: string;
+  hasParams: boolean;
+  params: string[];
+  paramHistory?: string[][];
   appendEnter: boolean;
 }
 
@@ -25,6 +27,8 @@ interface SnippetStoreState {
   addSnippet: (input: SnippetInput) => void;
   updateSnippet: (id: string, patch: Partial<SnippetInput>) => void;
   removeSnippet: (id: string) => void;
+  saveParamHistory: (id: string, values: string[]) => void;
+  removeParamHistory: (id: string, index: number) => void;
 
   startRecording: () => void;
   stopRecording: () => void;
@@ -74,15 +78,34 @@ function loadSnippets(): CommandSnippet[] {
       const name =
         rawName || item.command.trim().split(/\r?\n/)[0].slice(0, 32).trim();
       if (!name) continue;
-      const group =
-        typeof item.group === "string" && item.group.trim()
-          ? item.group.trim()
-          : undefined;
+      const hasParams =
+        typeof item.hasParams === "boolean"
+          ? item.hasParams
+          : false;
+      const params = Array.isArray(item.params)
+        ? item.params
+            .filter((value): value is string => typeof value === "string")
+            .map((value) => value.trim())
+            .filter(Boolean)
+        : [];
+      const paramHistory = Array.isArray(item.paramHistory)
+        ? item.paramHistory
+            .filter((entry) => Array.isArray(entry))
+            .map((entry) =>
+              entry
+                .filter((value): value is string => typeof value === "string")
+                .map((value) => value.trim())
+            )
+            .filter((entry) => entry.length > 0)
+            .slice(0, 20)
+        : [];
       result.push({
         id: item.id,
         name,
-        group,
         command: item.command,
+        hasParams,
+        params,
+        paramHistory,
         appendEnter:
           typeof item.appendEnter === "boolean" ? item.appendEnter : true,
       });
@@ -169,8 +192,10 @@ export const useSnippetStore = create<SnippetStoreState>((set, get) => ({
     const created: CommandSnippet = {
       id: crypto.randomUUID(),
       name: effectiveName,
-      group: input.group?.trim() || undefined,
       command: input.command,
+      hasParams: input.hasParams,
+      params: input.params,
+      paramHistory: input.paramHistory ?? [],
       appendEnter: input.appendEnter,
     };
 
@@ -205,20 +230,36 @@ export const useSnippetStore = create<SnippetStoreState>((set, get) => ({
       throw new Error(`A snippet named "${effectiveName}" already exists.`);
     }
 
-    const group =
-      "group" in patch ? patch.group?.trim() || undefined : existing.group;
+    const hasParams =
+      "hasParams" in patch && typeof patch.hasParams === "boolean"
+        ? patch.hasParams
+        : existing.hasParams;
+    const params =
+      "params" in patch && Array.isArray(patch.params)
+        ? patch.params
+            .map((value) => value.trim())
+            .filter((value, index, values) => value && values.indexOf(value) === index)
+        : existing.params;
     const appendEnter =
       "appendEnter" in patch && typeof patch.appendEnter === "boolean"
         ? patch.appendEnter
         : existing.appendEnter;
+    const paramHistory =
+      "paramHistory" in patch && Array.isArray(patch.paramHistory)
+        ? patch.paramHistory
+            .filter((entry) => entry.length > 0)
+            .slice(0, 20)
+        : existing.paramHistory;
 
     const next = current.map((s) =>
       s.id === id
         ? {
             ...s,
             name: effectiveName,
-            group,
             command,
+            hasParams,
+            params,
+            paramHistory,
             appendEnter,
           }
         : s
@@ -229,6 +270,38 @@ export const useSnippetStore = create<SnippetStoreState>((set, get) => ({
 
   removeSnippet: (id) => {
     const next = get().snippets.filter((s) => s.id !== id);
+    persistSnippets(next);
+    set({ snippets: next });
+  },
+
+  saveParamHistory: (id, values) => {
+    const cleaned = values.map((value) => value.trim());
+    if (cleaned.some((value) => !value)) return;
+    const next = get().snippets.map((snippet) => {
+      if (snippet.id !== id) return snippet;
+      const withoutDuplicate = (snippet.paramHistory ?? []).filter(
+        (entry) => entry.length !== cleaned.length ||
+          entry.some((value, index) => value !== cleaned[index])
+      );
+      return {
+        ...snippet,
+        paramHistory: [cleaned, ...withoutDuplicate].slice(0, 20),
+      };
+    });
+    persistSnippets(next);
+    set({ snippets: next });
+  },
+
+  removeParamHistory: (id, index) => {
+    const next = get().snippets.map((snippet) => {
+      if (snippet.id !== id) return snippet;
+      return {
+        ...snippet,
+        paramHistory: (snippet.paramHistory ?? []).filter(
+          (_, historyIndex) => historyIndex !== index
+        ),
+      };
+    });
     persistSnippets(next);
     set({ snippets: next });
   },

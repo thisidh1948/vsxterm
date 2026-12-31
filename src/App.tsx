@@ -59,6 +59,7 @@ import { SqlConnectionsPanel } from "./components/SqlConnectionsPanel";
 import { SqlConnectionModal } from "./components/SqlConnectionModal";
 import { useSqlStore } from "./store/useSqlStore";
 import type { SqlConnection } from "./types/sql";
+import { FileEditorWorkspace, type OpenFile } from "./components/FileEditorWorkspace";
 
 interface ModalState {
   mode: ConnectModalMode;
@@ -98,6 +99,7 @@ function savedToConnectConfig(
     username: s.username,
     keyPath: s.keyPath,
     term: s.term ?? defaultTerm,
+    startupAction: s.startupAction,
   };
 }
 
@@ -184,6 +186,9 @@ export default function App() {
   });
   const [noteTabs, setNoteTabs] = useState<string[]>([]);
   const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
+  const [fileTabs, setFileTabs] = useState<OpenFile[]>([]);
+  const [activeFileId, setActiveFileId] = useState<string | null>(null);
+  const [fileDirty, setFileDirty] = useState<Record<string, boolean>>({});
 
   const openSettings = (section: "general" | "backup" = "general") => {
     setSettingsSection(section);
@@ -200,6 +205,14 @@ export default function App() {
     };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  useEffect(() => {
+    const cleanupOnUnload = () => {
+      void invoke("sftp_cleanup_temp_files", { maxAgeSeconds: 0 }).catch(() => {});
+    };
+    window.addEventListener("beforeunload", cleanupOnUnload);
+    return () => window.removeEventListener("beforeunload", cleanupOnUnload);
   }, []);
 
   const persistSidebarWidth = (width: number) => {
@@ -372,6 +385,7 @@ export default function App() {
       current.includes(note.id) ? current : [...current, note.id]
     );
     setActiveNoteId(note.id);
+    setActiveFileId(null);
   };
 
   const updateNote = (noteId: string, patch: Partial<Pick<Note, "title" | "content">>) => {
@@ -392,6 +406,29 @@ export default function App() {
       }
       return next;
     });
+  };
+
+  const openFile = (file: Omit<OpenFile, "id">) => {
+    const id = `${file.kind}:${file.sessionId ?? ""}:${file.path}`;
+    setFileTabs((current) => {
+      const existing = current.find((item) => item.id === id);
+      return existing ? current : [...current, { ...file, id }];
+    });
+    setActiveFileId(id);
+    setActiveNoteId(null);
+  };
+
+  const closeFileTab = (fileId: string) => {
+    setFileTabs((current) => current.filter((file) => file.id !== fileId));
+    setFileDirty((current) => {
+      const next = { ...current };
+      delete next[fileId];
+      return next;
+    });
+    if (activeFileId === fileId) {
+      const remaining = fileTabs.filter((file) => file.id !== fileId);
+      setActiveFileId(remaining[remaining.length - 1]?.id ?? null);
+    }
   };
 
   const duplicateSqlConnection = (connection: SqlConnection) => {
@@ -487,6 +524,7 @@ export default function App() {
         username: s.username,
         keyPath: s.keyPath,
         term: s.term ?? settings.defaultTerm,
+        startupAction: s.startupAction,
       },
       initialSaved: null,
     });
@@ -571,6 +609,7 @@ export default function App() {
           authType: config.authType,
           keyPath: config.keyPath,
           term: config.term,
+          startupAction: config.startupAction,
           ...(saveSecret && secretValue
             ? secretKind === "password"
               ? { hasSavedPassword: true }
@@ -595,6 +634,7 @@ export default function App() {
           authType: config.authType,
           keyPath: config.keyPath,
           term: config.term,
+          startupAction: config.startupAction,
           hasSavedPassword: saveSecret && secretKind === "password" && Boolean(secretValue),
           hasSavedPassphrase:
             saveSecret && secretKind === "passphrase" && Boolean(secretValue),
@@ -771,7 +811,7 @@ export default function App() {
             VSXterm
           </span>
           <span className="rounded border border-neutral-700 bg-neutral-950 px-1.5 py-0.5 font-mono text-[10px] text-neutral-400">
-            v1.0.0
+            v2.0.1
           </span>
         </div>
         <div data-tauri-drag-region className="h-full min-w-4 flex-1" />
@@ -883,7 +923,12 @@ export default function App() {
           <>
             <aside
               ref={sidebarRef}
-              style={{ width: `${sidebarWidth}px` }}
+              style={
+                {
+                  width: `${sidebarWidth}px`,
+                  "--vsx-sidebar-font-size": `${settings.fontSize}px`,
+                } as React.CSSProperties
+              }
               className="app-sidebar flex shrink-0 flex-col overflow-hidden border-r border-neutral-800 bg-neutral-900/70 select-none"
             >
               {/* Compact Sidebar Header */}
@@ -910,45 +955,39 @@ export default function App() {
 
               {sidebarTab === "sessions" && (
                 <div className="flex min-h-0 flex-1 flex-col p-2.5">
-                  <div className="mb-2 flex items-center justify-between px-0.5">
-                    <span className="text-[10px] font-semibold tracking-wider text-neutral-500 uppercase">
-                      List
-                    </span>
-                    <div className="flex items-center gap-0.5">
-                      <button
-                        type="button"
-                        title="Export / Import configuration"
-                        onClick={() => openSettings("backup")}
-                        className="rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-sky-400"
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        title="Add saved session"
-                        onClick={() =>
-                          setModal({
-                            mode: "save-only",
-                            initial: { term: settings.defaultTerm },
-                            initialSaved: null,
-                          })
-                        }
-                        className="rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-sky-400"
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
                   {/* Search Input */}
-                  <div className="relative mb-2.5">
-                    <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-neutral-500" />
-                    <input
-                      className="w-full rounded border border-neutral-800 bg-neutral-950 py-1.5 pr-2 pl-8 text-xs text-neutral-200 outline-none placeholder:text-neutral-500 focus:border-sky-500"
-                      placeholder="Search sessions"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                    />
+                  <div className="mb-2.5 flex items-center gap-1">
+                    <div className="relative min-w-0 flex-1">
+                      <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-neutral-500" />
+                      <input
+                        className="w-full rounded border border-neutral-800 bg-neutral-950 py-1.5 pr-2 pl-8 text-xs text-neutral-200 outline-none placeholder:text-neutral-500 focus:border-sky-500"
+                        placeholder="Search sessions"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      title="Export / Import configuration"
+                      onClick={() => openSettings("backup")}
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-sky-400"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Add saved session"
+                      onClick={() =>
+                        setModal({
+                          mode: "save-only",
+                          initial: { term: settings.defaultTerm },
+                          initialSaved: null,
+                        })
+                      }
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-sky-400"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
                   </div>
 
                   {/* Saved Session List */}
@@ -970,14 +1009,6 @@ export default function App() {
                               <span className="truncate font-medium text-neutral-200">
                                 {s.name}
                               </span>
-                              {(s.hasSavedPassword || s.hasSavedPassphrase) && (
-                                <span
-                                  title="Credential stored in Windows Credential Manager"
-                                  className="shrink-0 rounded bg-neutral-800 px-1 py-0.5 text-[9px] text-neutral-400"
-                                >
-                                  saved
-                                </span>
-                              )}
                             </div>
                             <div className="truncate font-mono text-[10px] text-neutral-500">
                               {s.username}@{s.host}:{s.port}
@@ -1092,7 +1123,14 @@ export default function App() {
               {sidebarTab === "sftp" && (
                 <SftpBrowser
                   sessionId={activeLeaf?.sessionId ?? null}
+                  savedSessionKey={activeLeaf?.config.savedSessionId ?? null}
                   hostLabel={activeHostLabel}
+                  unavailableReason={
+                    activeLeaf?.config.kind === "sql"
+                      ? "SFTP is available for SSH sessions only. Select an SSH session to browse remote files."
+                      : null
+                  }
+                  onOpenFile={openFile}
                 />
               )}
 
@@ -1107,8 +1145,10 @@ export default function App() {
                 <LocalFilesPanel
                   defaultPath={settings.localDefaultPath}
                   activeSessionId={activeLeaf?.sessionId ?? null}
+                  savedSessionKey={activeLeaf?.config.savedSessionId ?? null}
                   activeHostLabel={activeHostLabel}
                   onOpenSettings={() => openSettings("general")}
+                  onOpenFile={openFile}
                 />
               )}
             </aside>
@@ -1148,6 +1188,36 @@ export default function App() {
                 </button>
               )}
 
+              {fileTabs.map((file) => {
+                const isActive = activeFileId === file.id;
+                return (
+                  <div
+                    key={file.id}
+                    onClick={() => {
+                      setActiveNoteId(null);
+                      setActiveFileId(file.id);
+                    }}
+                    className={`app-tab group flex h-full max-w-[230px] shrink-0 cursor-pointer items-center gap-2 border-r border-neutral-800 px-3 text-xs ${isActive ? "active bg-neutral-950 text-white" : "text-neutral-400 hover:bg-neutral-800/60 hover:text-neutral-200"}`}
+                  >
+                    <Pencil className="h-3 w-3 shrink-0 text-sky-400" />
+                    <span className="truncate font-mono">
+                      {fileDirty[file.id] ? "● " : ""}{file.title}
+                    </span>
+                    <button
+                      type="button"
+                      title="Close File"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        closeFileTab(file.id);
+                      }}
+                      className="ml-auto rounded p-0.5 text-neutral-500 hover:bg-neutral-700 hover:text-white"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                );
+              })}
+
               {noteTabs.map((noteId) => {
                 const note = notes.find((item) => item.id === noteId);
                 if (!note) return null;
@@ -1177,12 +1247,17 @@ export default function App() {
 
               {tabs.map((tab, idx) => {
                 const isActive = tab.id === activeTabId;
-                const paneCount = collectLeaves(tab.root).length;
+                const tabLeaves = collectLeaves(tab.root);
+                const paneCount = tabLeaves.length;
+                const isSqlTab = tabLeaves.length > 0 && tabLeaves.every(
+                  (leaf) => leaf.config.kind === "sql"
+                );
                 return (
                   <div
                     key={tab.id}
                     onClick={() => {
                       setActiveNoteId(null);
+                      setActiveFileId(null);
                       setActiveTab(tab.id);
                     }}
                     className={`app-tab group flex h-full max-w-[230px] shrink-0 cursor-pointer items-center gap-2 border-r border-neutral-800 px-3 text-xs transition-colors ${isActive
@@ -1193,7 +1268,17 @@ export default function App() {
                     <span className="font-mono text-[10px] text-neutral-500">
                       {idx + 1}.
                     </span>
-                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
+                    {isSqlTab ? (
+                      <Database
+                        className="h-3.5 w-3.5 shrink-0 text-sky-400"
+                        aria-label="SQL database session"
+                      />
+                    ) : (
+                      <Terminal
+                        className="h-3.5 w-3.5 shrink-0 text-emerald-400"
+                        aria-label="Terminal session"
+                      />
+                    )}
                     <span className="truncate font-mono">{tab.title}</span>
                     {paneCount > 1 && (
                       <span className="rounded bg-neutral-800 px-1 py-0.5 text-[10px] text-sky-400">
@@ -1277,17 +1362,25 @@ export default function App() {
 
           {/* Main Split-Pane Terminal Canvas */}
           <main className="app-workspace-area relative min-h-0 flex-1 overflow-hidden">
-            {activeNoteId ? (
-              (() => {
-                const activeNote = notes.find((note) => note.id === activeNoteId);
-                return activeNote ? (
-                  <NoteWorkspace
-                    note={activeNote}
-                    onUpdate={(patch) => updateNote(activeNote.id, patch)}
+            {tabs.length > 0 && (
+              <div className={activeFileId || activeNoteId ? "hidden h-full w-full" : "h-full w-full"}>
+              {tabs.map((tab) => (
+                <div
+                  key={tab.id}
+                  className={tab.id === activeTabId ? "h-full w-full" : "hidden"}
+                >
+                  <SplitWorkspace
+                    tab={tab}
+                    isTabActive={tab.id === activeTabId && !showSettings && !showInfo && !modal}
+                    theme={activeTheme}
+                    fontSize={settings.fontSize}
+                    terminalSettings={settings}
                   />
-                ) : null;
-              })()
-            ) : tabs.length === 0 ? (
+                </div>
+              ))}
+              </div>
+            )}
+            {tabs.length === 0 && !activeFileId && !activeNoteId && (
               <div className="flex h-full flex-col items-center justify-center gap-3 px-4 text-center">
                 <Terminal className="h-8 w-8 text-sky-500/80" />
                 <div>
@@ -1308,22 +1401,38 @@ export default function App() {
                   Ctrl+Shift+T New Tab · Ctrl+Shift+D Split Right · Ctrl+Shift+E Split Down · Ctrl+, Settings
                 </p>
               </div>
-            ) : (
-              tabs.map((tab) => (
-                <div
-                  key={tab.id}
-                  className={tab.id === activeTabId ? "h-full w-full" : "hidden"}
-                >
-                  <SplitWorkspace
-                    tab={tab}
-                    isTabActive={tab.id === activeTabId && !showSettings && !showInfo && !modal}
-                    theme={activeTheme}
-                    fontSize={settings.fontSize}
-                    terminalSettings={settings}
-                  />
-                </div>
-              ))
             )}
+            {activeFileId &&
+              (() => {
+                const activeFile = fileTabs.find((file) => file.id === activeFileId);
+                return activeFile ? (
+                  <div className="absolute inset-0">
+                    <FileEditorWorkspace
+                      file={activeFile}
+                      onClose={() => closeFileTab(activeFile.id)}
+                      onDirtyChange={(dirty) =>
+                        setFileDirty((current) =>
+                          current[activeFile.id] === dirty
+                            ? current
+                            : { ...current, [activeFile.id]: dirty }
+                        )
+                      }
+                    />
+                  </div>
+                ) : null;
+              })()}
+            {activeNoteId &&
+              (() => {
+                const activeNote = notes.find((note) => note.id === activeNoteId);
+                return activeNote ? (
+                  <div className="absolute inset-0">
+                    <NoteWorkspace
+                      note={activeNote}
+                      onUpdate={(patch) => updateNote(activeNote.id, patch)}
+                    />
+                  </div>
+                ) : null;
+              })()}
           </main>
         </div>
       </div>
@@ -1333,7 +1442,17 @@ export default function App() {
         <div className="flex min-w-0 items-center gap-2.5 truncate">
           {activeLeaf ? (
             <>
-              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
+              {activeLeaf.config.kind === "sql" ? (
+                <Database
+                  className="h-3.5 w-3.5 shrink-0 text-sky-400"
+                  aria-label="SQL database session"
+                />
+              ) : (
+                <Terminal
+                  className="h-3.5 w-3.5 shrink-0 text-emerald-400"
+                  aria-label="Terminal session"
+                />
+              )}
               <span className="font-mono text-neutral-200">{activeLeaf.config.host}</span>
               <span className="text-neutral-600">·</span>
               <span className="truncate font-mono">
@@ -1354,7 +1473,7 @@ export default function App() {
           {activeTab?.broadcastEnabled && activePaneLeaves.length > 1 && (
             <span className="text-amber-400">BROADCAST ON</span>
           )}
-          <span>VSXterm v1.0.0</span>
+          <span>VSXterm v2.0.1</span>
           <span>
             {totalSessions} {totalSessions === 1 ? "session" : "sessions"}
           </span>
@@ -1392,6 +1511,13 @@ export default function App() {
           description={`Delete "${confirmDeleteSsh.name}"? This will also remove its saved password and passphrase.`}
           onCancel={() => setConfirmDeleteSsh(null)}
           onConfirm={() => {
+            try {
+              localStorage.removeItem(`vsxterm.savedPaths.sftp.${confirmDeleteSsh.id}`);
+              localStorage.removeItem(`vsxterm.savedPaths.sftpUpload.${confirmDeleteSsh.id}`);
+              localStorage.removeItem(`vsxterm.sftpLastPath.${confirmDeleteSsh.id}`);
+            } catch {
+              // Ignore storage errors
+            }
             removeSession(confirmDeleteSsh.id);
             setConfirmDeleteSsh(null);
           }}

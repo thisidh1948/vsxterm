@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Download, History, Play, Square, RefreshCw, Table2 } from "lucide-react";
+import { Copy, Download, History, Play, Square, RefreshCw, Table2 } from "lucide-react";
 import { save } from "@tauri-apps/plugin-dialog";
-import Editor, { type OnMount } from "@monaco-editor/react";
+import Editor, { type BeforeMount, type OnMount } from "@monaco-editor/react";
 import * as monaco from "monaco-editor";
 import type { SessionConnectConfig } from "../types/layout";
 import type { SqlQueryResult } from "../types/sql";
+import { getThemeById, useSettingsStore } from "../store/useSettingsStore";
 
 interface Props {
   sessionId: string;
@@ -16,6 +17,29 @@ interface Props {
 function escapeExcel(value: unknown): string {
   const text = value == null ? "" : typeof value === "object" ? JSON.stringify(value) : String(value);
   return `"${text.replace(/"/g, '""')}"`;
+}
+
+function formatResultValue(value: unknown): string {
+  if (value == null) return "NULL";
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
+}
+
+function escapeClipboardCell(value: unknown): string {
+  return formatResultValue(value)
+    .replace(/\t/g, " ")
+    .replace(/\r?\n/g, " ");
+}
+
+function formatInvokeError(error: unknown): string {
+  if (typeof error === "string") return error;
+  if (error instanceof Error) return error.message;
+  if (typeof error === "object" && error !== null) {
+    const details = error as { message?: unknown; error?: unknown; code?: unknown };
+    if (typeof details.message === "string") return details.message;
+    if (typeof details.error === "string") return details.error;
+  }
+  return String(error);
 }
 
 interface SqlStatement {
@@ -132,6 +156,11 @@ const SQL_KEYWORDS = [
 ];
 
 export function SqlPane({ sessionId, config }: Props) {
+  const terminalFontSize = useSettingsStore((s) => s.settings.fontSize);
+  const terminalFontFamily = useSettingsStore((s) => s.settings.fontFamily);
+  const terminalLineHeight = useSettingsStore((s) => s.settings.lineHeight);
+  const terminalThemeId = useSettingsStore((s) => s.settings.themeId);
+  const terminalTheme = getThemeById(terminalThemeId);
   const storageKey = `vsxterm.sql.editor.${config.savedSessionId || sessionId}`;
   const defaultQuery = config.databaseType === "mongodb"
     ? '{ "collection": "users", "filter": {}, "limit": 100 }'
@@ -166,6 +195,8 @@ export function SqlPane({ sessionId, config }: Props) {
   const [status, setStatus] = useState<"connecting" | "connected" | "error">("connecting");
   const [running, setRunning] = useState(false);
   const [hasSelection, setHasSelection] = useState(false);
+  const [connectAttempt, setConnectAttempt] = useState(0);
+  const [copiedResult, setCopiedResult] = useState(false);
   const paneRef = useRef<HTMLDivElement | null>(null);
   const [editorHeight, setEditorHeight] = useState(() => {
     try {
@@ -231,7 +262,7 @@ export function SqlPane({ sessionId, config }: Props) {
       } catch (err) {
         if (!cancelled) {
           setStatus("error");
-          setError(String(err));
+          setError(formatInvokeError(err));
         }
       }
     };
@@ -240,7 +271,7 @@ export function SqlPane({ sessionId, config }: Props) {
       cancelled = true;
       invoke("sql_disconnect", { sessionId }).catch(() => {});
     };
-  }, [sessionId, config]);
+  }, [sessionId, config, connectAttempt]);
 
   const runQuery = async (statement?: string) => {
     const sql = statement?.trim() || query.trim();
@@ -250,6 +281,7 @@ export function SqlPane({ sessionId, config }: Props) {
     try {
       const next = await invoke<SqlQueryResult>("sql_query", { sessionId, query: sql });
       setResult(next);
+      setCopiedResult(false);
       try {
         localStorage.setItem(`${storageKey}.query`, query);
         localStorage.setItem(`${storageKey}.result`, JSON.stringify(next));
@@ -266,7 +298,7 @@ export function SqlPane({ sessionId, config }: Props) {
         return nextHistory;
       });
     } catch (err) {
-      setError(String(err));
+      setError(formatInvokeError(err));
     } finally {
       setRunning(false);
     }
@@ -349,26 +381,7 @@ export function SqlPane({ sessionId, config }: Props) {
     editorRef.current = editor;
     completionDisposableRef.current?.dispose();
     runGutterDisposableRef.current?.dispose();
-
-    monacoApi.editor.defineTheme("vsxterm-dark", {
-      base: "vs-dark",
-      inherit: true,
-      rules: [
-        { token: "keyword.sql", foreground: "38BDF8", fontStyle: "bold" },
-        { token: "string.sql", foreground: "A3E635" },
-        { token: "number.sql", foreground: "FBBF24" },
-        { token: "comment.sql", foreground: "737373", fontStyle: "italic" },
-      ],
-      colors: {
-        "editor.background": "#0a0a0a",
-        "editorLineNumber.foreground": "#525252",
-        "editorLineNumber.activeForeground": "#a3a3a3",
-        "editorCursor.foreground": "#38bdf8",
-        "editor.selectionBackground": "#0369a144",
-        "editor.inactiveSelectionBackground": "#0369a122",
-      },
-    });
-    monacoApi.editor.setTheme("vsxterm-dark");
+    monacoApi.editor.setTheme("vsxterm-active");
 
     editor.onDidChangeCursorSelection((event) => {
       setHasSelection(!event.selection.isEmpty());
@@ -522,10 +535,86 @@ export function SqlPane({ sessionId, config }: Props) {
     }
   };
 
+  const copyResult = async () => {
+    if (!result) return;
+    const lines = [
+      result.columns.map(escapeClipboardCell).join("\t"),
+      ...result.rows.map((row) => row.map(escapeClipboardCell).join("\t")),
+    ];
+
+    try {
+      await navigator.clipboard.writeText(lines.join("\r\n"));
+      setCopiedResult(true);
+      window.setTimeout(() => setCopiedResult(false), 1500);
+      setError(null);
+    } catch (err) {
+      setError(`Copy failed: ${String(err)}`);
+    }
+  };
+
+  useEffect(() => {
+    const isLight = terminalThemeId === "github-light";
+    const editorBackground = terminalTheme.background ?? "#0d1117";
+    const editorForeground = terminalTheme.foreground ?? "#e6edf3";
+    const editorBrightBlack = terminalTheme.brightBlack ?? "#6e7681";
+    const editorCursor = terminalTheme.cursor ?? "#58a6ff";
+    monaco.editor.defineTheme("vsxterm-active", {
+      base: isLight ? "vs" : "vs-dark",
+      inherit: true,
+      rules: [
+        { token: "keyword.sql", foreground: (terminalTheme.blue ?? "#38bdf8").replace("#", ""), fontStyle: "bold" },
+        { token: "string.sql", foreground: (terminalTheme.green ?? "#a3e635").replace("#", "") },
+        { token: "number.sql", foreground: (terminalTheme.yellow ?? "#fbbf24").replace("#", "") },
+        { token: "comment.sql", foreground: (terminalTheme.brightBlack ?? "#737373").replace("#", ""), fontStyle: "italic" },
+      ],
+      colors: {
+        "editor.background": editorBackground,
+        "editor.foreground": editorForeground,
+        "editorLineNumber.foreground": editorBrightBlack,
+        "editorLineNumber.activeForeground": editorForeground,
+        "editorCursor.foreground": editorCursor,
+        "editor.selectionBackground": `${terminalTheme.selectionBackground ?? terminalTheme.blue}88`,
+        "editor.inactiveSelectionBackground": `${terminalTheme.selectionBackground ?? terminalTheme.blue}44`,
+      },
+    });
+    monaco.editor.setTheme("vsxterm-active");
+  }, [terminalTheme, terminalThemeId]);
+
+  const handleBeforeMount: BeforeMount = (monacoApi) => {
+    const isLight = terminalThemeId === "github-light";
+    const editorBackground = terminalTheme.background ?? "#0d1117";
+    const editorForeground = terminalTheme.foreground ?? "#e6edf3";
+    const editorBrightBlack = terminalTheme.brightBlack ?? "#6e7681";
+    const editorCursor = terminalTheme.cursor ?? "#58a6ff";
+    monacoApi.editor.defineTheme("vsxterm-active", {
+      base: isLight ? "vs" : "vs-dark",
+      inherit: true,
+      rules: [
+        { token: "keyword.sql", foreground: (terminalTheme.blue ?? "#38bdf8").replace("#", ""), fontStyle: "bold" },
+        { token: "string.sql", foreground: (terminalTheme.green ?? "#a3e635").replace("#", "") },
+        { token: "number.sql", foreground: (terminalTheme.yellow ?? "#fbbf24").replace("#", "") },
+        { token: "comment.sql", foreground: (terminalTheme.brightBlack ?? "#737373").replace("#", ""), fontStyle: "italic" },
+      ],
+      colors: {
+        "editor.background": editorBackground,
+        "editor.foreground": editorForeground,
+        "editorLineNumber.foreground": editorBrightBlack,
+        "editorLineNumber.activeForeground": editorForeground,
+        "editorCursor.foreground": editorCursor,
+        "editor.selectionBackground": `${terminalTheme.selectionBackground ?? terminalTheme.blue}88`,
+        "editor.inactiveSelectionBackground": `${terminalTheme.selectionBackground ?? terminalTheme.blue}44`,
+      },
+    });
+  };
+
   const rowCount = useMemo(() => result?.rows.length ?? 0, [result]);
 
   return (
-    <div ref={paneRef} className="flex h-full min-h-0 flex-col bg-neutral-950 select-text">
+    <div
+      ref={paneRef}
+      className="flex h-full min-h-0 flex-col select-text"
+      style={{ backgroundColor: terminalTheme.background, color: terminalTheme.foreground }}
+    >
       <div className="flex h-9 shrink-0 items-center justify-between border-b border-neutral-800 px-2">
         <div className="flex items-center gap-2 text-xs"><span className={`h-2 w-2 rounded-full ${status === "connected" ? "bg-emerald-400" : status === "error" ? "bg-rose-500" : "bg-amber-400 animate-pulse"}`} /><span className="font-medium">{config.name}</span></div>
         <div className="flex items-center gap-1">
@@ -546,6 +635,20 @@ export function SqlPane({ sessionId, config }: Props) {
                 ))}
               </select>
             </label>
+          )}
+          {status === "error" && (
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setStatus("connecting");
+                setConnectAttempt((attempt) => attempt + 1);
+              }}
+              className="flex items-center gap-1 rounded border border-amber-700/60 px-2 py-1 text-[11px] text-amber-300 hover:bg-amber-950/40"
+            >
+              <RefreshCw className="h-3 w-3" />
+              Retry
+            </button>
           )}
           <button
             type="button"
@@ -571,14 +674,19 @@ export function SqlPane({ sessionId, config }: Props) {
       </div>
       <div
         className="flex min-h-[120px] flex-col"
-        style={{ height: `${editorHeight}%`, flexShrink: 0 }}
+        style={{
+          height: `${editorHeight}%`,
+          flexShrink: 0,
+          backgroundColor: terminalTheme.background,
+        }}
       >
         <Editor
           height="100%"
           language="sql"
-          theme="vsxterm-dark"
+          theme="vsxterm-active"
           value={query}
           onChange={(value) => setQuery(value ?? "")}
+          beforeMount={handleBeforeMount}
           onMount={handleEditorMount}
           options={{
             automaticLayout: true,
@@ -586,9 +694,9 @@ export function SqlPane({ sessionId, config }: Props) {
             glyphMargin: true,
             contextmenu: true,
             minimap: { enabled: false },
-            fontSize: 12,
-            lineHeight: 20,
-            fontFamily: "Consolas, 'Courier New', monospace",
+            fontSize: terminalFontSize,
+            lineHeight: Math.round(terminalFontSize * terminalLineHeight),
+            fontFamily: terminalFontFamily,
             padding: { top: 8 },
             scrollBeyondLastLine: false,
             wordWrap: "on",
@@ -613,15 +721,42 @@ export function SqlPane({ sessionId, config }: Props) {
           <div className="flex items-center gap-2 text-[11px] text-neutral-400"><Table2 className="h-3.5 w-3.5" /><span>{rowCount} rows</span>{result && <span>{result.elapsedMs} ms</span>}</div>
           <div className="flex items-center gap-1">
             {error && <button type="button" onClick={() => setError(null)} className="text-[10px] text-neutral-500 hover:text-neutral-300">Dismiss</button>}
+            <button type="button" disabled={!result} onClick={() => void copyResult()} className="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-neutral-400 hover:bg-neutral-800 hover:text-neutral-100 disabled:opacity-30"><Copy className="h-3.5 w-3.5" />{copiedResult ? "Copied" : "Copy"}</button>
             <button type="button" disabled={!result} onClick={downloadExcel} className="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-neutral-400 hover:bg-neutral-800 hover:text-neutral-100 disabled:opacity-30"><Download className="h-3.5 w-3.5" />Excel</button>
           </div>
         </div>
-        {error ? <div className="m-3 rounded border border-rose-500/30 bg-rose-950/30 p-3 text-xs text-rose-300">{error}</div> : (
-          <div className="min-h-0 flex-1 overflow-auto">
+        {error ? (
+          <div className="m-3 min-h-0 overflow-auto rounded border border-rose-500/30 bg-rose-950/30 p-3">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-rose-300">Operation failed</span>
+              <button
+                type="button"
+                onClick={() => void navigator.clipboard.writeText(error)}
+                className="flex items-center gap-1 rounded px-2 py-1 text-[10px] text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200"
+              >
+                <Copy className="h-3 w-3" />
+                Copy details
+              </button>
+            </div>
+            <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-rose-200">{error}</pre>
+          </div>
+        ) : (
+          <div
+            className="min-h-0 flex-1 overflow-auto"
+            style={{ backgroundColor: terminalTheme.background, color: terminalTheme.foreground }}
+          >
             {result ? (
-              <table className="min-w-full border-collapse text-[11px]">
-                <thead className="sticky top-0 z-10 bg-neutral-900"><tr>{result.columns.map((column) => <th key={column} className="border-r border-b border-neutral-800 px-2 py-1.5 text-left font-medium text-neutral-300">{column}</th>)}</tr></thead>
-                <tbody>{result.rows.map((row, rowIndex) => <tr key={rowIndex} className="hover:bg-neutral-900/70">{row.map((value, columnIndex) => <td key={columnIndex} className="max-w-80 border-r border-b border-neutral-800/70 px-2 py-1.5 align-top font-mono text-neutral-300">{value == null ? <span className="text-neutral-600">NULL</span> : typeof value === "object" ? JSON.stringify(value) : String(value)}</td>)}</tr>)}</tbody>
+              <table
+                className="min-w-full border-collapse"
+                style={{ fontSize: `${terminalFontSize}px`, lineHeight: terminalLineHeight }}
+              >
+                <thead
+                  className="sticky top-0 z-10"
+                  style={{ backgroundColor: terminalTheme.selectionBackground ?? terminalTheme.brightBlack, color: terminalTheme.foreground }}
+                >
+                  <tr>{result.columns.map((column) => <th key={column} className="border-r border-b px-2 py-1.5 text-left font-medium" style={{ borderColor: terminalTheme.brightBlack }}>{column}</th>)}</tr>
+                </thead>
+                <tbody>{result.rows.map((row, rowIndex) => <tr key={rowIndex}>{row.map((value, columnIndex) => <td key={columnIndex} className="max-w-80 border-r border-b px-2 py-1.5 align-top font-mono" style={{ borderColor: terminalTheme.brightBlack, color: terminalTheme.foreground }}>{value == null ? <span style={{ opacity: 0.55 }}>NULL</span> : typeof value === "object" ? JSON.stringify(value) : String(value)}</td>)}</tr>)}</tbody>
               </table>
             ) : <div className="flex h-full items-center justify-center text-xs text-neutral-600">{status === "connecting" ? <RefreshCw className="mr-2 h-3.5 w-3.5 animate-spin" /> : null}{status === "connecting" ? "Connecting..." : "Run a query to view results"}</div>}
           </div>

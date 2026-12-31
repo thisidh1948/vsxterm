@@ -66,6 +66,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       hasSavedPassword: input.hasSavedPassword ?? false,
       hasSavedPassphrase: input.hasSavedPassphrase ?? false,
       term: input.term || "xterm-256color",
+      startupAction: input.startupAction,
     };
 
     set((s) => {

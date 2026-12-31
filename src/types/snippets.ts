@@ -2,7 +2,9 @@ export interface CommandSnippet {
   id: string;
   name: string;
   command: string;
-  group?: string;
+  hasParams: boolean;
+  params: string[];
+  paramHistory: string[][];
   appendEnter: boolean;
 }
 

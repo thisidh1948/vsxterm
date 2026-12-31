@@ -2,11 +2,13 @@ use crate::ssh::SessionMap;
 use russh_sftp::client::SftpSession;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 use tauri::ipc::Channel;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const CHUNK_SIZE: usize = 64 * 1024;
 const PROGRESS_STEP_BYTES: u64 = 128 * 1024;
+const MAX_EDITOR_BYTES: u64 = 10 * 1024 * 1024;
 
 #[derive(serde::Serialize)]
 pub struct RemoteEntry {
@@ -284,6 +286,164 @@ pub async fn sftp_download(
 }
 
 #[tauri::command]
+pub async fn sftp_read_text_file(
+    session_id: String,
+    remote_path: String,
+    sessions: tauri::State<'_, SessionMap>,
+) -> Result<String, String> {
+    let sftp = get_sftp(&session_id, sessions.inner()).await?;
+    let total = sftp
+        .metadata(&remote_path)
+        .await
+        .map_err(|e| format!("Failed to inspect remote file '{remote_path}': {e}"))?
+        .size
+        .unwrap_or(0);
+    if total > MAX_EDITOR_BYTES {
+        return Err(format!(
+            "File is too large for the editor (max {} MB).",
+            MAX_EDITOR_BYTES / (1024 * 1024)
+        ));
+    }
+
+    let mut remote = sftp
+        .open(&remote_path)
+        .await
+        .map_err(|e| format!("Failed to open remote file '{remote_path}': {e}"))?;
+    let mut bytes = Vec::new();
+    let mut buf = vec![0u8; CHUNK_SIZE];
+    loop {
+        let n = remote
+            .read(&mut buf)
+            .await
+            .map_err(|e| format!("Remote read failed: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        if bytes.len() as u64 + n as u64 > MAX_EDITOR_BYTES {
+            return Err("File is too large for the editor (max 10 MB).".into());
+        }
+        bytes.extend_from_slice(&buf[..n]);
+    }
+
+    String::from_utf8(bytes)
+        .map_err(|_| "The selected file does not contain valid UTF-8 text.".into())
+}
+
+#[tauri::command]
+pub async fn sftp_open_native(
+    session_id: String,
+    remote_path: String,
+    sessions: tauri::State<'_, SessionMap>,
+) -> Result<String, String> {
+    validate_entry_name(
+        remote_path
+            .rsplit('/')
+            .next()
+            .ok_or("Invalid remote file path.")?,
+    )?;
+
+    let sftp = get_sftp(&session_id, sessions.inner()).await?;
+    let mut remote = sftp
+        .open(&remote_path)
+        .await
+        .map_err(|e| format!("Failed to open remote file '{remote_path}': {e}"))?;
+
+    let file_name = remote_path
+        .rsplit('/')
+        .next()
+        .ok_or("Invalid remote file path.")?;
+    let temp_dir = std::env::temp_dir().join(format!("vsxterm-sftp-{}", uuid::Uuid::new_v4()));
+    tokio::fs::create_dir_all(&temp_dir)
+        .await
+        .map_err(|e| format!("Failed to create temporary folder: {e}"))?;
+    let local_path = temp_dir.join(file_name);
+    let mut local = tokio::fs::File::create(&local_path)
+        .await
+        .map_err(|e| format!("Failed to create temporary file: {e}"))?;
+
+    let mut buf = vec![0u8; CHUNK_SIZE];
+    loop {
+        let n = remote
+            .read(&mut buf)
+            .await
+            .map_err(|e| format!("Remote read failed: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        local
+            .write_all(&buf[..n])
+            .await
+            .map_err(|e| format!("Temporary file write failed: {e}"))?;
+    }
+    local
+        .flush()
+        .await
+        .map_err(|e| format!("Temporary file flush failed: {e}"))?;
+
+    let display = local_path.to_string_lossy().to_string();
+    let spawn_path = display.clone();
+    tokio::task::spawn_blocking(move || {
+        #[cfg(target_os = "windows")]
+        {
+            std::process::Command::new("explorer.exe")
+                .arg(&spawn_path)
+                .spawn()
+                .map_err(|e| format!("Failed to open file: {e}"))?;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            std::process::Command::new("open")
+                .arg(&spawn_path)
+                .spawn()
+                .map_err(|e| format!("Failed to open file: {e}"))?;
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            std::process::Command::new("xdg-open")
+                .arg(&spawn_path)
+                .spawn()
+                .map_err(|e| format!("Failed to open file: {e}"))?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Open file task failed: {e}"))?
+    .map(|_| display)
+}
+
+#[tauri::command]
+pub async fn sftp_write_text_file(
+    session_id: String,
+    remote_path: String,
+    contents: String,
+    sessions: tauri::State<'_, SessionMap>,
+) -> Result<(), String> {
+    let bytes = contents.as_bytes();
+    if bytes.len() as u64 > MAX_EDITOR_BYTES {
+        return Err("File is too large for the editor (max 10 MB).".into());
+    }
+
+    let sftp = get_sftp(&session_id, sessions.inner()).await?;
+    let mut remote = sftp
+        .create(&remote_path)
+        .await
+        .map_err(|e| format!("Failed to create remote file '{remote_path}': {e}"))?;
+    remote
+        .write_all(bytes)
+        .await
+        .map_err(|e| format!("Remote write failed: {e}"))?;
+    remote
+        .flush()
+        .await
+        .map_err(|e| format!("Remote flush failed: {e}"))?;
+    remote
+        .shutdown()
+        .await
+        .map_err(|e| format!("Remote close failed: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn sftp_mkdir(
     session_id: String,
     parent_dir: String,
@@ -333,4 +493,47 @@ pub async fn sftp_delete(
             .await
             .map_err(|e| format!("Delete file failed: {e}"))
     }
+}
+
+pub fn cleanup_sftp_temp_files(max_age_seconds: u64) -> Result<usize, String> {
+    let temp_dir = std::env::temp_dir();
+    let now = SystemTime::now();
+    let mut removed = 0usize;
+
+    let entries = std::fs::read_dir(&temp_dir)
+        .map_err(|e| format!("Failed to inspect temporary folder: {e}"))?;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with("vsxterm-sftp-") || !path.is_dir() {
+            continue;
+        }
+
+        if max_age_seconds > 0 {
+            let modified = std::fs::metadata(&path)
+                .and_then(|metadata| metadata.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            if now
+                .duration_since(modified)
+                .unwrap_or(Duration::ZERO)
+                .as_secs()
+                < max_age_seconds
+            {
+                continue;
+            }
+        }
+
+        if std::fs::remove_dir_all(&path).is_ok() {
+            removed += 1;
+        }
+    }
+
+    Ok(removed)
+}
+
+#[tauri::command]
+pub fn sftp_cleanup_temp_files(max_age_seconds: u64) -> Result<usize, String> {
+    cleanup_sftp_temp_files(max_age_seconds)
 }

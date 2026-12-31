@@ -2,12 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
   ArrowUp,
   Check,
   Copy,
   ExternalLink,
   File,
   Folder,
+  FolderOpen,
   FolderPlus,
   Home,
   Loader2,
@@ -19,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { useTerminalCwdStore } from "../store/useTerminalCwdStore";
+import { SavedPathControl } from "./SavedPathControl";
 
 interface LocalEntry {
   name: string;
@@ -44,11 +48,50 @@ interface UploadResult {
   bytes_uploaded: number;
 }
 
+const LOCAL_LAST_PATH_KEY = "vsxterm.localFiles.lastPath.v1";
+
 interface Props {
   defaultPath: string;
   activeSessionId: string | null;
+  savedSessionKey: string | null;
   activeHostLabel: string | null;
   onOpenSettings: () => void;
+  onOpenFile: (file: { title: string; kind: "local"; path: string }) => void;
+}
+
+function localPathBreadcrumbs(path: string): Array<{ label: string; path: string }> {
+  const clean = path.trim();
+  if (!clean) return [];
+
+  if (/^[A-Za-z]:[\\/]/.test(clean)) {
+    const drive = clean.slice(0, 2);
+    const rest = clean.slice(3).split(/[\\/]+/).filter(Boolean);
+    const items = [{ label: `${drive}\\`, path: `${drive}\\` }];
+    let prefix = `${drive}\\`;
+    rest.forEach((part) => {
+      prefix = `${prefix}${part}\\`;
+      items.push({ label: part, path: prefix.replace(/\\+$/, "") });
+    });
+    return items;
+  }
+
+  const separator = clean.includes("\\") ? "\\" : "/";
+  const absolute = clean.startsWith("/") || clean.startsWith("\\");
+  const parts = clean.split(/[\\/]+/).filter(Boolean);
+  const items: Array<{ label: string; path: string }> = absolute
+    ? [{ label: separator, path: separator }]
+    : [];
+  let prefix = absolute ? separator : "";
+  parts.forEach((part, index) => {
+    prefix = absolute
+      ? `${prefix}${part}${separator}`
+      : `${prefix}${index > 0 ? separator : ""}${part}`;
+    items.push({
+      label: part,
+      path: absolute ? prefix.replace(/[\\/]+$/, "") : prefix,
+    });
+  });
+  return items;
 }
 
 function formatBytes(bytes: number): string {
@@ -95,8 +138,10 @@ function fallbackCopy(text: string): boolean {
 export function LocalFilesPanel({
   defaultPath,
   activeSessionId,
+  savedSessionKey,
   activeHostLabel,
   onOpenSettings,
+  onOpenFile,
 }: Props) {
   const detectedCwd = useTerminalCwdStore((s) =>
     activeSessionId ? s.bySession[activeSessionId] ?? null : null
@@ -115,6 +160,12 @@ export function LocalFilesPanel({
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
+  const [backHistory, setBackHistory] = useState<string[]>([]);
+  const [forwardHistory, setForwardHistory] = useState<string[]>([]);
+  const [typeAheadQuery, setTypeAheadQuery] = useState("");
+  const [editingAddress, setEditingAddress] = useState(false);
+  const typeAheadTimerRef = useRef<number | null>(null);
+  const browserRef = useRef<HTMLDivElement>(null);
 
   // Upload state
   const [manualRemoteDir, setManualRemoteDir] = useState<string | null>(null);
@@ -162,6 +213,11 @@ export function LocalFilesPanel({
         setEntries(res.entries);
         setFallbackNotice(res.used_fallback ? res.fallback_reason : null);
         setSelectedPath(null);
+        try {
+          localStorage.setItem(LOCAL_LAST_PATH_KEY, res.current_path);
+        } catch {
+          // Ignore storage errors
+        }
       } catch (err) {
         if (seq !== requestSeqRef.current) return;
         setError(String(err));
@@ -174,8 +230,42 @@ export function LocalFilesPanel({
     []
   );
 
+  const navigateDirectory = useCallback((target: string) => {
+    if (!target) return;
+    setBackHistory((history) => [...history, currentPath].slice(-20));
+    setForwardHistory([]);
+    setSelectedPath(null);
+    void loadDir(target, false);
+  }, [currentPath, loadDir]);
+
+  const goBack = useCallback(() => {
+    if (backHistory.length === 0) return;
+    const target = backHistory[backHistory.length - 1];
+    setBackHistory((history) => history.slice(0, -1).slice(-20));
+    setForwardHistory((history) => [currentPath, ...history].slice(0, 20));
+    setSelectedPath(null);
+    void loadDir(target, false);
+  }, [backHistory, currentPath, loadDir]);
+
+  const goForward = useCallback(() => {
+    if (forwardHistory.length === 0) return;
+    const target = forwardHistory[0];
+    setForwardHistory((history) => history.slice(1).slice(0, 20));
+    setBackHistory((history) => [...history, currentPath].slice(-20));
+    setSelectedPath(null);
+    void loadDir(target, false);
+  }, [forwardHistory, currentPath, loadDir]);
+
   useEffect(() => {
-    loadDir(defaultPath.trim() || null, true);
+    let lastPath: string | null = null;
+    try {
+      lastPath = localStorage.getItem(LOCAL_LAST_PATH_KEY);
+    } catch {
+      lastPath = null;
+    }
+    loadDir(lastPath?.trim() || defaultPath.trim() || null, true);
+    setBackHistory([]);
+    setForwardHistory([]);
   }, [defaultPath, loadDir]);
 
   const filteredEntries = useMemo(() => {
@@ -201,7 +291,7 @@ export function LocalFilesPanel({
     }).catch((err) => setError(String(err)));
   };
 
-  const handleOpenFile = (filePath: string) => {
+  const handleOpenWithDefaultApp = (filePath: string) => {
     setError(null);
     invoke("local_open_file", { path: filePath }).catch((err) =>
       setError(String(err))
@@ -270,15 +360,88 @@ export function LocalFilesPanel({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col p-2 text-xs select-none">
+    <div
+      ref={browserRef}
+      tabIndex={-1}
+      onAuxClick={(e) => {
+        if (e.button === 3) {
+          e.preventDefault();
+          goBack();
+        } else if (e.button === 4) {
+          e.preventDefault();
+          goForward();
+        }
+      }}
+      onKeyDown={(e) => {
+        if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+          return;
+        }
+        if (e.key === "Backspace") {
+          e.preventDefault();
+          goBack();
+          return;
+        }
+        if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+          e.preventDefault();
+          if (filteredEntries.length === 0) return;
+          const currentIndex = selectedPath
+            ? filteredEntries.findIndex((entry) => entry.path === selectedPath)
+            : -1;
+          const nextIndex = e.key === "ArrowDown"
+            ? Math.min(filteredEntries.length - 1, currentIndex + 1)
+            : Math.max(0, currentIndex <= 0 ? 0 : currentIndex - 1);
+          setSelectedPath(filteredEntries[nextIndex].path);
+          return;
+        }
+        if (e.key === "Enter" && selectedPath) {
+          e.preventDefault();
+          const entry = filteredEntries.find((item) => item.path === selectedPath);
+          if (!entry) return;
+          if (entry.is_dir) navigateDirectory(entry.path);
+          else onOpenFile({ title: entry.name, kind: "local", path: entry.path });
+          return;
+        }
+        if (e.key.length !== 1 || e.ctrlKey || e.metaKey || e.altKey) return;
+        const query = `${typeAheadQuery}${e.key}`.toLowerCase();
+        setTypeAheadQuery(query);
+        if (typeAheadTimerRef.current !== null) window.clearTimeout(typeAheadTimerRef.current);
+        typeAheadTimerRef.current = window.setTimeout(() => {
+          setTypeAheadQuery("");
+          typeAheadTimerRef.current = null;
+        }, 700);
+        const match = filteredEntries.find((entry) =>
+          entry.name.toLowerCase().startsWith(query)
+        );
+        if (match) setSelectedPath(match.path);
+      }}
+      className="flex min-h-0 flex-1 flex-col p-2 text-xs select-none"
+    >
       {/* Toolbar */}
       <div className="mb-1.5 flex shrink-0 items-center justify-between gap-1">
         <div className="flex items-center gap-0.5">
           <button
             type="button"
+            title="Back"
+            disabled={backHistory.length === 0}
+            onClick={goBack}
+            className="rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-white disabled:opacity-35"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Forward"
+            disabled={forwardHistory.length === 0}
+            onClick={goForward}
+            className="rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-white disabled:opacity-35"
+          >
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
             disabled={!parentPath}
             title="Parent folder"
-            onClick={() => parentPath && loadDir(parentPath, false)}
+            onClick={() => parentPath && navigateDirectory(parentPath)}
             className="rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-white disabled:opacity-35"
           >
             <ArrowUp className="h-3.5 w-3.5" />
@@ -290,7 +453,7 @@ export function LocalFilesPanel({
                 ? `Open configured folder: ${defaultPath}`
                 : "Open default user folder"
             }
-            onClick={() => loadDir(defaultPath.trim() || null, true)}
+            onClick={() => navigateDirectory(defaultPath.trim())}
             className="rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-white"
           >
             <Home className="h-3.5 w-3.5" />
@@ -364,6 +527,11 @@ export function LocalFilesPanel({
               onChange={(e) => setManualRemoteDir(e.target.value)}
               title="Remote directory for file uploads (auto-tracks terminal cd)"
             />
+            <SavedPathControl
+              storageKey={`vsxterm.savedPaths.sftpUpload.${savedSessionKey || activeSessionId}`}
+              currentPath={effectiveRemoteDir}
+              onNavigate={(path) => setManualRemoteDir(path)}
+            />
             {manualRemoteDir !== null && (
               <button
                 type="button"
@@ -387,7 +555,7 @@ export function LocalFilesPanel({
               <button
                 key={drive}
                 type="button"
-                onClick={() => loadDir(drive, false)}
+                onClick={() => navigateDirectory(drive)}
                 className={`rounded border px-1.5 py-0.5 font-mono text-[10px] transition-colors ${
                   active
                     ? "border-sky-500/70 bg-sky-500/15 text-sky-300"
@@ -405,16 +573,49 @@ export function LocalFilesPanel({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          loadDir(pathInput, false);
+          navigateDirectory(pathInput);
+          setEditingAddress(false);
         }}
-        className="mb-1.5 shrink-0"
+        className="mb-1.5 flex shrink-0 gap-1"
       >
-        <input
-          className="w-full rounded border border-neutral-800 bg-neutral-950 px-2 py-1 font-mono text-[10px] text-neutral-200 outline-none placeholder:text-neutral-500 focus:border-sky-500"
-          placeholder="C:\path\to\folder"
-          value={pathInput}
-          onChange={(e) => setPathInput(e.target.value)}
-          title={currentPath}
+        {editingAddress ? (
+          <input
+            autoFocus
+            className="min-w-0 flex-1 rounded border border-neutral-800 bg-neutral-950 px-2 py-1 font-mono text-[10px] text-neutral-200 outline-none placeholder:text-neutral-500 focus:border-sky-500"
+            placeholder="C:\path\to\folder"
+            value={pathInput}
+            onChange={(e) => setPathInput(e.target.value)}
+            title={currentPath}
+            onBlur={() => setEditingAddress(false)}
+          />
+        ) : (
+          <div
+            title="Double-click to edit path"
+            onDoubleClick={() => setEditingAddress(true)}
+            className="flex min-w-0 flex-1 items-center overflow-x-auto rounded border border-neutral-800 bg-neutral-950 px-1 py-1"
+          >
+            {localPathBreadcrumbs(currentPath).map((item, index) => (
+              <span key={`${item.path}-${index}`} className="flex shrink-0 items-center">
+                {index > 0 && <span className="px-0.5 text-neutral-600">/</span>}
+                <button
+                  type="button"
+                  title={`Open ${item.path}`}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    navigateDirectory(item.path);
+                  }}
+                  className="max-w-32 truncate rounded px-1 py-0.5 font-mono text-[10px] text-sky-400 hover:bg-neutral-800 hover:text-sky-300"
+                >
+                  {item.label}
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        <SavedPathControl
+          storageKey="vsxterm.savedPaths.local.v1"
+          currentPath={currentPath}
+          onNavigate={(path) => navigateDirectory(path)}
         />
       </form>
 
@@ -518,15 +719,19 @@ export function LocalFilesPanel({
               onClick={() => setSelectedPath(entry.path)}
               onDoubleClick={() => {
                 if (entry.is_dir) {
-                  loadDir(entry.path, false);
+                  navigateDirectory(entry.path);
                 } else {
-                  handleOpenFile(entry.path);
+                  onOpenFile({
+                    title: entry.name,
+                    kind: "local",
+                    path: entry.path,
+                  });
                 }
               }}
               title={
                 entry.is_dir
                   ? `${entry.path} (double-click to open)`
-                  : `${entry.path} (double-click to open with default app)`
+                  : `${entry.path} (double-click to edit in VSXterm)`
               }
               className={`group flex cursor-pointer items-center justify-between gap-1.5 rounded border px-1.5 py-1 transition-colors ${
                 isSelected
@@ -587,6 +792,19 @@ export function LocalFilesPanel({
                         <Copy className="h-3 w-3" />
                       )}
                     </button>
+                    {!entry.is_dir && (
+                      <button
+                        type="button"
+                        title="Open with default app"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleOpenWithDefaultApp(entry.path);
+                        }}
+                        className="rounded p-0.5 text-neutral-400 hover:bg-neutral-700 hover:text-sky-400"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       title={
@@ -600,7 +818,7 @@ export function LocalFilesPanel({
                       }}
                       className="rounded p-0.5 text-neutral-400 hover:bg-neutral-700 hover:text-white"
                     >
-                      <ExternalLink className="h-3 w-3" />
+                      <FolderOpen className="h-3 w-3" />
                     </button>
                   </div>
                 )}

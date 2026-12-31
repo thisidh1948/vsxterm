@@ -53,10 +53,18 @@ fn oracle_native_connect_string(
     database_name: Option<&str>,
 ) -> String {
     if let Some(jdbc) = jdbc_url.map(str::trim).filter(|value| !value.is_empty()) {
-        if jdbc.starts_with("tcps://") || jdbc.starts_with("tcp://") {
-            return jdbc.to_string();
+        let normalized = jdbc
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect::<String>();
+        if normalized.starts_with("tcps://") || normalized.starts_with("tcp://") {
+            return normalized;
         }
-        if let Some(thin) = jdbc.strip_prefix("jdbc:oracle:thin:@") {
+
+        let thin = normalized
+            .strip_prefix("jdbc:oracle:thin:@")
+            .or_else(|| normalized.strip_prefix("jdbc:oracle:thin:"));
+        if let Some(thin) = thin {
             let address = thin.trim_start_matches("//");
             if let Some((host, rest)) = address.split_once(':') {
                 if let Some((port_text, service)) = rest.split_once('/') {
@@ -65,6 +73,12 @@ fn oracle_native_connect_string(
                     }
                 }
             }
+        }
+
+        if normalized.starts_with("jdbc:oracle:")
+            && let Some(descriptor) = normalized.strip_prefix("jdbc:oracle:")
+        {
+            return descriptor.to_string();
         }
     }
     let host = hostname.unwrap_or("localhost");
@@ -247,20 +261,37 @@ pub async fn sql_connect(
         let config = oracledb::Config::default()
             .set_credentials(&username, password.as_deref().unwrap_or_default())
             .set_connect_string(&connect_string)
-            .map_err(|e| format!("Invalid Oracle connection string: {e}"))?;
+            .map_err(|e| {
+                format!(
+                    "Invalid Oracle connection configuration\nStage: parsing JDBC/native connection string\nConnect string: {connect_string}\nUser: {username}\nDriver error: {e}"
+                )
+            })?
+            .set_transport_connect_timeout(Some(std::time::Duration::from_secs(15)));
         let pool_config = oracledb::PoolConfig::from_connection_config(config)
             .set_min_connections(1)
             .set_max_connections(4)
             .set_connection_increment(1)
             .set_ping_interval(Some(std::time::Duration::from_secs(30)));
         let pool = oracledb::create_pool(pool_config)
-            .map_err(|e| format!("Oracle connection failed: {e}"))?;
+            .map_err(|e| {
+                format!(
+                    "Oracle connection failed\nStage: creating connection pool\nConnect string: {connect_string}\nUser: {username}\nDriver error: {e}"
+                )
+            })?;
         let connection = pool
             .acquire()
-            .map_err(|e| format!("Oracle connection failed: {e}"))?;
+            .map_err(|e| {
+                format!(
+                    "Oracle connection failed\nStage: acquiring/test connection\nConnect string: {connect_string}\nUser: {username}\nDriver error: {e}"
+                )
+            })?;
         connection
             .query_row("select user from dual", &[])
-            .map_err(|e| format!("Oracle connection test failed: {e}"))?;
+            .map_err(|e| {
+                format!(
+                    "Oracle connection test failed\nStage: testing connected session\nConnect string: {connect_string}\nUser: {username}\nSQL: select user from dual\nDriver error: {e}"
+                )
+            })?;
         sessions
             .backends
             .lock()
@@ -479,4 +510,37 @@ pub async fn sql_cancel(
 ) -> Result<(), String> {
     sessions.cancelled.lock().await.insert(session_id);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::oracle_native_connect_string;
+
+    #[test]
+    fn parses_oracle_thin_jdbc_url() {
+        let result = oracle_native_connect_string(
+            Some("jdbc:oracle:thin://arcdup0032.onprem.cloud.test.group:1522/NWD32PC81731.onprem.cloud.test.group"),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            result,
+            "tcp://arcdup0032.onprem.cloud.test.group:1522/NWD32PC81731.onprem.cloud.test.group"
+        );
+    }
+
+    #[test]
+    fn removes_whitespace_from_tcp_url() {
+        let result = oracle_native_connect_string(
+            Some("tcps://arcdup0032.onprem.cloud.test.group: 1522/NWD32PC81731.onprem.cloud.test.group"),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            result,
+            "tcps://arcdup0032.onprem.cloud.test.group:1522/NWD32PC81731.onprem.cloud.test.group"
+        );
+    }
 }
